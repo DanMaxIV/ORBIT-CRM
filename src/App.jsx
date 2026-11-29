@@ -63,6 +63,51 @@ const readStoredPage = () => {
 };
 if (typeof document !== 'undefined') document.documentElement.setAttribute('data-theme', readStoredTheme());
 
+// ── Seasonal (Christmas) theme ──────────────────────────────────────────────
+// Appears automatically from 24 November to 31 January every year. An admin can switch it off for
+// everybody in User Management; that choice lives in the app_settings table (key below).
+const SEASONAL_SETTING_KEY = 'christmas_theme_enabled';
+const SEASONAL_CACHE_KEY = 'storhet_christmas_theme_enabled';
+const isChristmasSeason = (date = new Date()) => {
+  const month = date.getMonth();
+  const day = date.getDate();
+  return (month === 10 && day >= 24) || month === 11 || month === 0;
+};
+const readCachedSeasonalEnabled = () => {
+  try { return localStorage.getItem(SEASONAL_CACHE_KEY) !== 'false'; } catch { return true; }
+};
+// Fixed (not random) so the snow looks the same on every render and nothing re-layouts.
+const SNOW_FLAKES = Array.from({ length: 36 }, (_, i) => ({
+  x: (i * 37 + 11) % 100,
+  size: 4 + ((i * 5) % 5),
+  duration: 16 + ((i * 7) % 13),
+  delay: -((i * 3.7) % 22),
+  drift: (i % 2 ? 1 : -1) * (20 + ((i * 11) % 40))
+}));
+// Adds/removes the data-season attribute and the decorative snow layer. Done with plain DOM so it
+// works on every screen (login, portal and the main app) without touching each page.
+const applyChristmasTheme = active => {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  const existing = document.getElementById('christmas-snow');
+  if (!active) {
+    root.removeAttribute('data-season');
+    if (existing) existing.remove();
+    return;
+  }
+  root.setAttribute('data-season', 'christmas');
+  if (existing) return;
+  const layer = document.createElement('div');
+  layer.id = 'christmas-snow';
+  layer.setAttribute('aria-hidden', 'true');
+  SNOW_FLAKES.forEach(flake => {
+    const dot = document.createElement('span');
+    dot.style.cssText = `--x:${flake.x}%;--size:${flake.size}px;--dur:${flake.duration}s;--delay:${flake.delay}s;--drift:${flake.drift}px;`;
+    layer.appendChild(dot);
+  });
+  document.body.appendChild(layer);
+};
+
 // Internal staff roles. `value` is what is stored in authorized_users.role.
 const ROLE_OPTIONS = [
   { value: 'manager', label: 'Manager (MD)' },
@@ -1315,6 +1360,42 @@ function App() {
     try { localStorage.setItem(THEME_STORAGE_KEY, theme); } catch { /* storage unavailable */ }
   }, [theme]);
 
+  // Seasonal theme: shows by date, and an admin can switch it off for everyone (app_settings table).
+  const [seasonalEnabled, setSeasonalEnabled] = useState(readCachedSeasonalEnabled);
+  const [seasonalSaving, setSeasonalSaving] = useState(false);
+  const [inChristmasSeason, setInChristmasSeason] = useState(() => isChristmasSeason());
+  useEffect(() => {
+    const timer = window.setInterval(() => setInChristmasSeason(isChristmasSeason()), 30 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    const loadSeasonalSetting = async () => {
+      try {
+        const { data, error } = await supabase.from('app_settings').select('value').eq('key', SEASONAL_SETTING_KEY).maybeSingle();
+        if (cancelled || error) return; // table missing or offline: keep the current (default: on) value
+        const enabled = data ? data.value?.enabled !== false : true;
+        setSeasonalEnabled(enabled);
+        try { localStorage.setItem(SEASONAL_CACHE_KEY, String(enabled)); } catch { /* storage unavailable */ }
+      } catch { /* keep current value */ }
+    };
+    loadSeasonalSetting();
+    const onVisible = () => { if (document.visibilityState === 'visible') loadSeasonalSetting(); };
+    document.addEventListener('visibilitychange', onVisible);
+    let channel = null;
+    try {
+      channel = supabase.channel('app-settings-seasonal')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, loadSeasonalSetting)
+        .subscribe();
+    } catch { /* realtime unavailable: the focus refresh above still keeps it current */ }
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, []);
+  useEffect(() => { applyChristmasTheme(inChristmasSeason && seasonalEnabled); }, [inChristmasSeason, seasonalEnabled]);
+
   // Persist the active page so a browser refresh returns to the same CRM section
   // instead of always starting from Dashboard.
   useEffect(() => {
@@ -1354,6 +1435,25 @@ function App() {
     });
     return () => { handle.then(h => h.remove()); };
   }, []);
+
+  const updateSeasonalEnabled = async enabled => {
+    if (!isAdminRole(authorizationProfile?.role)) return;
+    const previous = seasonalEnabled;
+    setSeasonalEnabled(enabled);
+    setSeasonalSaving(true);
+    const { error } = await supabase.from('app_settings').upsert(
+      { key: SEASONAL_SETTING_KEY, value: { enabled }, updated_by: session?.user?.id || null, updated_at: new Date().toISOString() },
+      { onConflict: 'key' }
+    );
+    setSeasonalSaving(false);
+    if (error) {
+      setSeasonalEnabled(previous);
+      showToast(`Could not save the seasonal theme setting: ${error.message}`);
+      return;
+    }
+    try { localStorage.setItem(SEASONAL_CACHE_KEY, String(enabled)); } catch { /* storage unavailable */ }
+    showToast(enabled ? 'Seasonal theme turned on for everyone.' : 'Seasonal theme turned off for everyone.');
+  };
 
   const showToast = (message) => {
     setToast(message);
@@ -4867,7 +4967,7 @@ function App() {
             {page === 'Storhet AI' && <StorhetAIChat />}
             {page === 'Reports' && <AdvancedReports customers={customers} deals={deals} activities={activities} tickets={tickets} leads={leads} quotes={quotes} invoices={invoices} payments={payments} formatAmount={formatAmount} />}
             {page === 'Email Logs' && <EmailLogs emailLogs={emailLogs} customers={customers} onAdd={addEmailLog} />}
-            {page === 'UserManagement' && isAdminRole(authorizationProfile?.role) && <UserManagement users={authorizedUsers} loading={usersLoading} error={usersError} onRefresh={fetchAuthorizedUsers} onUpdateUser={updateAuthorizedUser} currentUserId={session?.user?.id} pendingPortalAccounts={pendingPortalAccounts} portalRequestsLoading={portalRequestsLoading} portalRequestsError={portalRequestsError} portalRequestsNotice={portalRequestsNotice} onRefreshPortalRequests={fetchPendingPortalAccounts} onReviewPortalRequest={reviewPortalRequest} portalRequestActionId={portalRequestActionId} onInviteStaff={inviteStaffWorker} onOpenInviteEmail={openCompose} staffInvitations={staffInvitations} onRevokeStaffInvitation={revokeStaffInvitation} staffInvitationActionId={staffInvitationActionId} />}
+            {page === 'UserManagement' && isAdminRole(authorizationProfile?.role) && <UserManagement seasonalEnabled={seasonalEnabled} inSeason={inChristmasSeason} seasonalSaving={seasonalSaving} onToggleSeasonal={updateSeasonalEnabled} users={authorizedUsers} loading={usersLoading} error={usersError} onRefresh={fetchAuthorizedUsers} onUpdateUser={updateAuthorizedUser} currentUserId={session?.user?.id} pendingPortalAccounts={pendingPortalAccounts} portalRequestsLoading={portalRequestsLoading} portalRequestsError={portalRequestsError} portalRequestsNotice={portalRequestsNotice} onRefreshPortalRequests={fetchPendingPortalAccounts} onReviewPortalRequest={reviewPortalRequest} portalRequestActionId={portalRequestActionId} onInviteStaff={inviteStaffWorker} onOpenInviteEmail={openCompose} staffInvitations={staffInvitations} onRevokeStaffInvitation={revokeStaffInvitation} staffInvitationActionId={staffInvitationActionId} />}
             {page === 'Settings' && <SettingsPage currency={currency} setCurrency={setCurrency} theme={theme} setTheme={setTheme} />}
           </>}
         </section>
@@ -10422,12 +10522,12 @@ function DocEditor({ doc, customers, onSave, onClose }) {
 
   const exec = (command, value = null) => editor?.chain().focus()[command](value).run();
   const insertLink = () => {
-    const previous = editor?.getAttributes('link').href || '';
-    const url = window.prompt('Link URL (leave empty to remove)', previous);
-    if (url === null) return;
-    if (url) exec('extendMarkRange', 'link').toggleLink({ href: url });
-    else exec('unsetLink');
-  };
+  const previous = editor?.getAttributes('link').href || '';
+  const url = window.prompt('Link URL (leave empty to remove)', previous);
+  if (url === null) return;
+  if (url) editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+  else editor.chain().focus().unsetLink().run();
+};
   const insertImageFromFile = file => {
     if (!file) return;
     const reader = new FileReader();
@@ -12825,7 +12925,8 @@ function UserManagement({
   users = [], loading = false, error = '', onRefresh, onUpdateUser, currentUserId,
   pendingPortalAccounts = [], portalRequestsLoading = false, portalRequestsError = '', portalRequestsNotice = '',
   onRefreshPortalRequests, onReviewPortalRequest, portalRequestActionId,
-  onInviteStaff, onOpenInviteEmail, staffInvitations = [], onRevokeStaffInvitation, staffInvitationActionId
+  onInviteStaff, onOpenInviteEmail, staffInvitations = [], onRevokeStaffInvitation, staffInvitationActionId,
+  seasonalEnabled = true, inSeason = false, seasonalSaving = false, onToggleSeasonal
 }) {
   const [draggedUserId, setDraggedUserId] = useState(null);
   const [showStaffInvite, setShowStaffInvite] = useState(false);
@@ -13056,6 +13157,23 @@ function UserManagement({
         title="User Management"
         description="Manage your organization, teams and reporting structure."
       />
+
+      <div className="panel seasonal-setting">
+        <div className="seasonal-setting-info">
+          <strong>🎄 Seasonal theme</strong>
+          <span>Festive touches for everyone, shown automatically from 24 November to 31 January. Turn this off to hide them for all users.</span>
+          <small>{!seasonalEnabled ? 'Turned off for everyone.' : inSeason ? 'On and showing now.' : 'On. It will appear automatically on 24 November.'}</small>
+        </div>
+        <button
+          type="button"
+          className="theme-switch"
+          role="switch"
+          aria-checked={seasonalEnabled}
+          aria-label="Seasonal theme for everyone"
+          disabled={seasonalSaving}
+          onClick={() => onToggleSeasonal?.(!seasonalEnabled)}
+        />
+      </div>
 
       <div className="user-management-toolbar">
         <div className="user-management-search">
