@@ -10845,6 +10845,117 @@ async function studioCallWorker(body) {
   return { ...data, live: !data?.dry_run };
 }
 
+// Groups a run's steps by block (a block can run several times inside "for each").
+const STUDIO_STATUS_RANK = { failed: 4, skipped: 3, waiting: 2, simulated: 1, succeeded: 0 };
+function studioRunsByNode(result) {
+  const map = {};
+  for (const step of result?.steps || []) {
+    const cur = map[step.nodeId];
+    if (!cur) { map[step.nodeId] = { ...step, input: { ...(step.input || { count: 0, items: [] }) }, output: { ...(step.output || { count: 0, items: [] }) } }; continue; }
+    cur.input = { count: cur.input.count + (step.input?.count || 0), items: [...cur.input.items, ...(step.input?.items || [])].slice(0, 50) };
+    cur.output = { count: cur.output.count + (step.output?.count || 0), items: [...cur.output.items, ...(step.output?.items || [])].slice(0, 50) };
+    cur.messages = [...(cur.messages || []), ...(step.messages || [])].slice(0, 10);
+    if ((STUDIO_STATUS_RANK[step.status] ?? 0) > (STUDIO_STATUS_RANK[cur.status] ?? 0)) { cur.status = step.status; cur.message = step.message; }
+  }
+  return map;
+}
+
+// The text field the user last typed in, so clicking a column name can drop {{field}} into it.
+let studioLastField = null;
+function studioInsertPlaceholder(text) {
+  const el = studioLastField;
+  if (!el || !document.body.contains(el)) {
+    try { navigator.clipboard?.writeText(text); } catch { /* ignore */ }
+    return 'copied';
+  }
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? start;
+  const next = el.value.slice(0, start) + text + el.value.slice(end);
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, next); // lets React see the change
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.focus();
+  el.setSelectionRange(start + text.length, start + text.length);
+  return 'inserted';
+}
+
+const studioCell = v => {
+  if (v == null || v === '') return '—';
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+};
+
+function StudioDataTable({ items, onPickField }) {
+  const columns = [...new Set(items.slice(0, 20).flatMap(item => Object.keys(item || {})))];
+  if (!items.length) return <p className="studio-data-empty">No records.</p>;
+  if (!columns.length) return <p className="studio-data-empty">{items.length} empty record{items.length === 1 ? '' : 's'} (this block passes no fields).</p>;
+  return (
+    <div className="studio-data-table-wrap">
+      <table className="studio-data-table">
+        <thead>
+          <tr>{columns.map(col => (
+            <th key={col}>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => onPickField(col)} title={`Insert {{${col}}}`}>{col}</button>
+            </th>
+          ))}</tr>
+        </thead>
+        <tbody>
+          {items.map((item, i) => <tr key={i}>{columns.map(col => <td key={col} title={studioCell(item?.[col])}>{studioCell(item?.[col])}</td>)}</tr>)}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function StudioDataView({ run, showToast }) {
+  const [tab, setTab] = useState('output');
+  const [mode, setMode] = useState('table');
+  if (!run) return null;
+  const hasMessages = Array.isArray(run.messages) && run.messages.length > 0;
+  const current = tab === 'input' ? run.input : tab === 'output' ? run.output : null;
+  const pick = col => {
+    const how = studioInsertPlaceholder(`{{${col}}}`);
+    showToast?.(how === 'inserted' ? `Inserted {{${col}}}` : `Copied {{${col}}} — click into a field first to insert it directly`);
+  };
+  return (
+    <section className="studio-data" aria-label="Block data">
+      <div className="studio-data-head">
+        <div className="studio-data-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={tab === 'input'} className={tab === 'input' ? 'on' : ''} onClick={() => setTab('input')}>Input <span>{run.input?.count ?? 0}</span></button>
+          <button type="button" role="tab" aria-selected={tab === 'output'} className={tab === 'output' ? 'on' : ''} onClick={() => setTab('output')}>Output <span>{run.output?.count ?? 0}</span></button>
+          {hasMessages && <button type="button" role="tab" aria-selected={tab === 'messages'} className={tab === 'messages' ? 'on' : ''} onClick={() => setTab('messages')}>Messages <span>{run.messages.length}</span></button>}
+        </div>
+        {tab !== 'messages' && (
+          <div className="studio-data-mode">
+            <button type="button" className={mode === 'table' ? 'on' : ''} onClick={() => setMode('table')}>Table</button>
+            <button type="button" className={mode === 'json' ? 'on' : ''} onClick={() => setMode('json')}>JSON</button>
+          </div>
+        )}
+      </div>
+      <p className={`studio-data-status ${run.status}`}>{run.message}</p>
+      {tab === 'messages' ? (
+        <div className="studio-data-messages">
+          {run.messages.map((m, i) => (
+            <article key={i} className={m.to ? '' : 'missing'}>
+              <div><span>To</span>{m.to || 'No email address — will be skipped'}</div>
+              {m.subject !== undefined && <div><span>Subject</span>{m.subject || '—'}</div>}
+              {m.body !== undefined && <p>{m.body || '—'}</p>}
+              {m.title !== undefined && <div><span>Title</span>{m.title}</div>}
+              {m.message !== undefined && <p>{m.message}</p>}
+            </article>
+          ))}
+        </div>
+      ) : mode === 'json' ? (
+        <pre className="studio-data-json">{JSON.stringify(current?.items || [], null, 2)}</pre>
+      ) : (
+        <StudioDataTable items={current?.items || []} onPickField={pick} />
+      )}
+      {tab !== 'messages' && (current?.count || 0) > (current?.items?.length || 0) && <p className="studio-data-note">Showing the first {current.items.length} of {current.count}.</p>}
+      {tab !== 'messages' && mode === 'table' && (current?.items?.length || 0) > 0 && <p className="studio-data-note">Click a column name to put it into the field you were typing in, e.g. {'{{name}}'}.</p>}
+    </section>
+  );
+}
+
 function StudioTestPanel({ result, onClose, onSelectNode }) {
   const label = { succeeded: 'OK', simulated: 'Will run', skipped: 'Stopped', failed: 'Failed', waiting: 'Waiting' };
   return (
@@ -10886,6 +10997,7 @@ function StudioNode({ data, selected }) {
       </div>
       <p className="studio-node-desc">{studioDesc(meta.description)}</p>
       <div className="studio-node-hint">{studioConfigSummary(data.config)}</div>
+      {data.testCount != null && <span className={`studio-node-count ${data.testStatus || ''}`}>{data.testCount} {data.testCount === 1 ? 'item' : 'items'}</span>}
       {!isEnd && <Handle type="source" position={Position.Right} />}
     </div>
   );
@@ -10976,7 +11088,107 @@ function StudioEmailAccountPicker({ accounts, value, onChange }) {
   );
 }
 
-function StudioConfigPanel({ node, onConfigChange, onDeleteNode, emailAccounts = [] }) {
+function StudioConfigFields({ node, onConfigChange, emailAccounts = [] }) {
+  const meta = node.data.meta;
+  const config = node.data.config || {};
+  return (
+    <>
+      {/mail/i.test(`${meta.executor_kind || ''} ${meta.node_type || node.data.nodeType || ''}`) && !('provider' in (meta.config_schema || {})) &&
+        <StudioEmailAccountPicker accounts={emailAccounts} value={config.provider} onChange={v => onConfigChange({ ...config, provider: v })} />}
+      {Object.entries(meta.config_schema || {}).map(([key, schema]) => {
+        if (key === 'provider') return <StudioEmailAccountPicker key={key} accounts={emailAccounts} value={config.provider} onChange={v => onConfigChange({ ...config, provider: v })} />;
+        if (key === 'weekdays') return <StudioWeekdayPicker key={key} value={config.weekdays} onChange={v => onConfigChange({ ...config, weekdays: v })} />;
+        if (key === 'conditions') return <StudioConditionEditor key={key} conditions={config.conditions} onChange={v => onConfigChange({ ...config, conditions: v })} />;
+        return <StudioConfigField key={key} label={studioFieldLabel(key)} schema={schema} value={config[key]} onChange={v => onConfigChange({ ...config, [key]: v })} />;
+      })}
+      {Object.keys(meta.config_schema || {}).length === 0 && <p className="studio-config-empty">This block has no settings — connect it and you are done.</p>}
+    </>
+  );
+}
+
+const studioTrackField = e => { if (e.target.matches('input[type="text"], input:not([type]), textarea')) studioLastField = e.target; };
+
+// One side of the full node view: records as a table or JSON (+ filled-in messages on the output side).
+function StudioDataPane({ title, data, messages, emptyText, showToast }) {
+  const [mode, setMode] = useState(messages?.length ? 'messages' : 'table');
+  const items = data?.items || [];
+  const pick = col => {
+    const how = studioInsertPlaceholder(`{{${col}}}`);
+    showToast?.(how === 'inserted' ? `Inserted {{${col}}}` : `Copied {{${col}}} — click into a field first to insert it directly`);
+  };
+  return (
+    <section className="studio-ndv-pane" aria-label={title}>
+      <div className="studio-ndv-pane-head">
+        <strong>{title} <span>{data ? `${data.count} ${data.count === 1 ? 'item' : 'items'}` : ''}</span></strong>
+        {data && (
+          <div className="studio-data-mode">
+            {messages?.length > 0 && <button type="button" className={mode === 'messages' ? 'on' : ''} onClick={() => setMode('messages')}>Messages</button>}
+            <button type="button" className={mode === 'table' ? 'on' : ''} onClick={() => setMode('table')}>Table</button>
+            <button type="button" className={mode === 'json' ? 'on' : ''} onClick={() => setMode('json')}>JSON</button>
+          </div>
+        )}
+      </div>
+      <div className="studio-ndv-pane-body">
+        {!data ? <p className="studio-data-hint">{emptyText}</p>
+          : mode === 'messages' ? (
+            <div className="studio-data-messages">
+              {messages.map((m, i) => (
+                <article key={i} className={m.to ? '' : 'missing'}>
+                  <div><span>To</span>{m.to || 'No email address — will be skipped'}</div>
+                  {m.subject !== undefined && <div><span>Subject</span>{m.subject || '—'}</div>}
+                  {m.body !== undefined && <p>{m.body || '—'}</p>}
+                  {m.title !== undefined && <div><span>Title</span>{m.title}</div>}
+                  {m.message !== undefined && <p>{m.message}</p>}
+                </article>
+              ))}
+            </div>
+          ) : mode === 'json' ? <pre className="studio-data-json">{JSON.stringify(items, null, 2)}</pre>
+          : <StudioDataTable items={items} onPickField={pick} />}
+        {data && data.count > items.length && <p className="studio-data-note">Showing the first {items.length} of {data.count}.</p>}
+      </div>
+    </section>
+  );
+}
+
+// Full node view (n8n-style): Input | Settings | Output. Opens on double-click.
+function StudioNodeView({ node, run, onConfigChange, emailAccounts, onTestStep, testingStep, onClose, showToast }) {
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const meta = node?.data?.meta;
+  if (!node || !meta) return null;
+  const Icon = studioIconFor(meta.icon);
+  const isTrigger = meta.category === 'trigger';
+  return (
+    <div className="studio-ndv-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="studio-ndv" role="dialog" aria-modal="true" aria-label={`${meta.title}: data and settings`}>
+        <header className={`studio-ndv-head cat-${meta.category}`}>
+          <span className="studio-config-icon"><Icon size={15} /></span>
+          <div className="studio-ndv-title"><strong>{meta.title}</strong><p>{studioDesc(meta.description)}</p></div>
+          <button type="button" className="secondary-btn" onClick={onTestStep} disabled={testingStep}><Play size={13} /> {testingStep ? 'Testing…' : 'Test step'}</button>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><X size={18} /></button>
+        </header>
+        {run && <p className={`studio-ndv-status ${run.status}`}>{run.message}</p>}
+        <div className="studio-ndv-grid">
+          <StudioDataPane key={`in-${node.id}`} title="Input" data={isTrigger ? null : run?.input} showToast={showToast}
+            emptyText={isTrigger ? 'Starting blocks have no input. They create the first records.' : 'Press Test step to see the records coming into this block.'} />
+          <section className="studio-ndv-pane studio-ndv-settings" aria-label="Settings">
+            <div className="studio-ndv-pane-head"><strong>Settings</strong></div>
+            <div className="studio-ndv-pane-body studio-config-body" onFocusCapture={studioTrackField}>
+              <StudioConfigFields node={node} onConfigChange={onConfigChange} emailAccounts={emailAccounts} />
+            </div>
+          </section>
+          <StudioDataPane key={`out-${node.id}-${run?.messages?.length || 0}`} title="Output" data={run?.output} messages={run?.messages} showToast={showToast}
+            emptyText="Press Test step to see what this block passes to the next one." />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StudioConfigPanel({ node, onConfigChange, onDeleteNode, emailAccounts = [], run, onTestStep, testingStep, showToast, onOpenFull }) {
   const meta = node?.data?.meta;
   if (!node || !meta) return <div className="studio-config-empty">Click a block on the canvas to set it up. Every block explains what it does in plain English.</div>;
   const config = node.data.config || {};
@@ -10990,17 +11202,18 @@ function StudioConfigPanel({ node, onConfigChange, onDeleteNode, emailAccounts =
           <p>{studioDesc(meta.description)}</p>
         </div>
       </div>
-      <div className="studio-config-body">
-        {/mail/i.test(`${meta.executor_kind || ''} ${meta.node_type || node.data.nodeType || ''}`) && !('provider' in (meta.config_schema || {})) &&
-          <StudioEmailAccountPicker accounts={emailAccounts} value={config.provider} onChange={v => onConfigChange({ ...config, provider: v })} />}
-        {Object.entries(meta.config_schema || {}).map(([key, schema]) => {
-          if (key === 'provider') return <StudioEmailAccountPicker key={key} accounts={emailAccounts} value={config.provider} onChange={v => onConfigChange({ ...config, provider: v })} />;
-          if (key === 'weekdays') return <StudioWeekdayPicker key={key} value={config.weekdays} onChange={v => onConfigChange({ ...config, weekdays: v })} />;
-          if (key === 'conditions') return <StudioConditionEditor key={key} conditions={config.conditions} onChange={v => onConfigChange({ ...config, conditions: v })} />;
-          return <StudioConfigField key={key} label={studioFieldLabel(key)} schema={schema} value={config[key]} onChange={v => onConfigChange({ ...config, [key]: v })} />;
-        })}
-        {Object.keys(meta.config_schema || {}).length === 0 && <p className="studio-config-empty">This block has no settings — connect it and you are done.</p>}
-        <button type="button" className="secondary-btn" style={{ marginTop: 10 }} onClick={onDeleteNode}><Trash2 size={14} /> Remove this block</button>
+      <div className="studio-step-bar">
+        <button type="button" className="secondary-btn" onClick={onTestStep} disabled={testingStep}>
+          <Play size={13} /> {testingStep ? 'Testing…' : 'Test step'}
+        </button>
+        <span>Preview — nothing is sent.</span>
+        <button type="button" className="text-btn studio-step-full" onClick={onOpenFull} title="Open the full view (or double-click the block)">Full view</button>
+      </div>
+      <div className="studio-config-body" onFocusCapture={studioTrackField}>
+        <StudioConfigFields node={node} onConfigChange={onConfigChange} emailAccounts={emailAccounts} />
+        <StudioDataView key={node.id} run={run} showToast={showToast} />
+        {!run && <p className="studio-data-hint">Press <strong>Test step</strong> to see the records coming into this block and what it passes on.</p>}
+        <button type="button" className="secondary-btn" style={{ marginTop: 14 }} onClick={onDeleteNode}><Trash2 size={14} /> Remove this block</button>
       </div>
     </>
   );
@@ -11040,7 +11253,36 @@ function WorkflowBuilder({ registry, workflow, initialDefinition, onExit, showTo
   const [testResult, setTestResult] = useState(null);
   const [showTest, setShowTest] = useState(false);
 
-  const clearTestMarks = () => setNodes(nds => nds.map(n => n.data.testStatus ? { ...n, data: { ...n.data, testStatus: undefined } } : n));
+  const clearTestMarks = () => setNodes(nds => nds.map(n => (n.data.testStatus || n.data.testCount != null) ? { ...n, data: { ...n.data, testStatus: undefined, testCount: undefined } } : n));
+  const [testingStep, setTestingStep] = useState(false);
+  const [fullViewId, setFullViewId] = useState(null);
+  const closeFullView = useCallback(() => setFullViewId(null), []);
+  const runsByNode = useMemo(() => studioRunsByNode(testResult), [testResult]);
+
+  // Paints each block with its result and item count, like n8n.
+  const applyRunToCanvas = result => {
+    const byNode = studioRunsByNode(result);
+    setNodes(nds => nds.map(n => {
+      const r = byNode[n.id];
+      return { ...n, data: { ...n.data, testStatus: r ? r.status : 'notrun', testCount: r ? r.output?.count ?? 0 : undefined } };
+    }));
+  };
+
+  const testStep = async nodeId => {
+    setError('');
+    setTestingStep(true);
+    try {
+      const definition = studioFlowToDefinition(nodes, edges);
+      const result = await studioCallWorker({ workflow_id: savedId, definition, stop_at: nodeId, dry_run: true });
+      applyRunToCanvas(result);
+      setTestResult(result);
+      setShowTest(false);
+      const mine = studioRunsByNode(result)[nodeId];
+      if (!mine) showToast('This block was not reached — check that it is connected to the starting block.');
+    } catch (e) {
+      setError(e.message || 'The step could not run.');
+    } finally { setTestingStep(false); }
+  };
 
   const runTest = async () => {
     setError('');
@@ -11059,9 +11301,7 @@ function WorkflowBuilder({ registry, workflow, initialDefinition, onExit, showTo
           result = await studioCallWorker({ workflow_id: savedId, definition, dry_run: false });
         }
       }
-      const statusById = {};
-      result.steps.forEach(s => { statusById[s.nodeId] = s.status; });
-      setNodes(nds => nds.map(n => ({ ...n, data: { ...n.data, testStatus: statusById[n.id] || 'notrun' } })));
+      applyRunToCanvas(result);
       setTestResult(result);
       setShowTest(true);
       setSelectedId(null);
@@ -11267,6 +11507,8 @@ useEffect(() => {
             onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
             onConnect={onConnect} onNodeDragStop={() => pushHistory()}
             onNodeClick={(_, node) => { setSelectedId(node.id); setShowTest(false); }}
+            onNodeDoubleClick={(_, node) => { setSelectedId(node.id); setShowTest(false); setFullViewId(node.id); }}
+            zoomOnDoubleClick={false}
             onPaneClick={() => setSelectedId(null)}
             deleteKeyCode={['Backspace', 'Delete']}
             onNodesDelete={() => window.setTimeout(() => pushHistory(), 0)}
@@ -11281,13 +11523,20 @@ useEffect(() => {
           {showTest && testResult
             ? <StudioTestPanel result={testResult}
                 onClose={() => { setShowTest(false); setTestResult(null); clearTestMarks(); }}
-                onSelectNode={id => { setSelectedId(id); setNodes(nds => nds.map(n => ({ ...n, selected: n.id === id }))); }} />
+                onSelectNode={id => { setSelectedId(id); setShowTest(false); setNodes(nds => nds.map(n => ({ ...n, selected: n.id === id }))); }} />
             : <>
                 {testResult && <button type="button" className="text-btn" style={{ margin: '10px 14px 0' }} onClick={() => setShowTest(true)}>← Back to test results</button>}
-                <StudioConfigPanel node={selectedNode} emailAccounts={emailAccounts} onConfigChange={config => updateConfig(selectedNode.id, config)} onDeleteNode={() => deleteNode(selectedNode.id)} />
+                <StudioConfigPanel node={selectedNode} emailAccounts={emailAccounts} onConfigChange={config => updateConfig(selectedNode.id, config)} onDeleteNode={() => deleteNode(selectedNode.id)}
+                  run={selectedNode ? runsByNode[selectedNode.id] : undefined} onTestStep={() => selectedNode && testStep(selectedNode.id)} testingStep={testingStep} showToast={showToast}
+                  onOpenFull={() => selectedNode && setFullViewId(selectedNode.id)} />
               </>}
         </aside>
       </div>
+      {fullViewId && nodes.some(n => n.id === fullViewId) && (
+        <StudioNodeView node={nodes.find(n => n.id === fullViewId)} run={runsByNode[fullViewId]}
+          onConfigChange={config => updateConfig(fullViewId, config)} emailAccounts={emailAccounts}
+          onTestStep={() => testStep(fullViewId)} testingStep={testingStep} onClose={closeFullView} showToast={showToast} />
+      )}
     </>
   );
 }

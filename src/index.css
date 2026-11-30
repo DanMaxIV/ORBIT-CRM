@@ -15148,7 +15148,7 @@ select {
 }
 .studio-library-item strong { display: block; font-size: 12.5px; font-weight: 600; color: var(--st-ink); line-height: 1.3; }
 .studio-library-item small {
-    display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   margin-top: 2px; color: var(--st-muted); font-size: 11px; line-height: 1.4;
 }
 
@@ -15288,6 +15288,97 @@ select {
 .studio-test-preview code {
   display: block; padding: 7px 9px; border-radius: 6px; background: var(--st-canvas); color: var(--st-ink-2);
   font: inherit; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* ---------- Test step + block data (n8n-style) ---------- */
+.studio-step-bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--st-line-soft); }
+.studio-step-bar .secondary-btn { flex: 0 0 auto; height: 32px; padding: 0 12px; font-size: 12.5px; }
+.studio-step-bar .secondary-btn svg { vertical-align: -2px; }
+.studio-step-bar span { color: var(--st-muted); font-size: 11.5px; line-height: 1.4; }
+
+.studio-node-count {
+  position: absolute; right: 10px; bottom: -11px; padding: 2px 8px; border-radius: 999px;
+  background: var(--st-surface); border: 1px solid var(--st-line); color: var(--st-ink-2);
+  font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.studio-node-count.succeeded { border-color: color-mix(in srgb, var(--st-ok) 45%, transparent); color: var(--st-ok); }
+.studio-node-count.simulated { border-color: color-mix(in srgb, var(--st-focus) 45%, transparent); color: var(--st-focus); }
+.studio-node-count.skipped, .studio-node-count.waiting { border-color: color-mix(in srgb, var(--st-wait) 45%, transparent); color: var(--st-wait); }
+.studio-node-count.failed { border-color: color-mix(in srgb, var(--st-bad) 45%, transparent); color: var(--st-bad); }
+
+.studio-data { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--st-line-soft); }
+.studio-data-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.studio-data-tabs, .studio-data-mode { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--st-canvas); }
+.studio-data-tabs button, .studio-data-mode button {
+  height: 26px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--st-muted); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.studio-data-tabs button span { margin-left: 3px; font-variant-numeric: tabular-nums; opacity: .75; }
+.studio-data-tabs button.on, .studio-data-mode button.on { background: var(--st-surface); color: var(--st-ink); box-shadow: 0 1px 2px rgba(29, 36, 51, .12); }
+.studio-data-tabs button:focus-visible, .studio-data-mode button:focus-visible { outline: 2px solid var(--st-focus); outline-offset: 1px; }
+.studio-data-status { margin: 10px 0 8px; font-size: 12px; line-height: 1.5; color: var(--st-ink-2); }
+.studio-data-status.failed { color: var(--st-bad); }
+.studio-data-status.skipped, .studio-data-status.waiting { color: color-mix(in srgb, var(--st-wait) 80%, var(--st-ink)); }
+
+.studio-data-table-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--st-line); border-radius: 8px; }
+.studio-data-table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.studio-data-table th { position: sticky; top: 0; z-index: 1; background: var(--st-canvas); text-align: left; padding: 0; border-bottom: 1px solid var(--st-line); }
+.studio-data-table th button {
+  display: block; width: 100%; padding: 7px 10px; border: 0; background: transparent; text-align: left;
+  color: var(--st-ink); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.studio-data-table th button:hover { color: var(--st-focus); text-decoration: underline; text-underline-offset: 2px; }
+.studio-data-table th button:focus-visible { outline: 2px solid var(--st-focus); outline-offset: -2px; }
+.studio-data-table td { max-width: 180px; padding: 6px 10px; border-bottom: 1px solid var(--st-line-soft); color: var(--st-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.studio-data-table tr:last-child td { border-bottom: 0; }
+
+.studio-data-json {
+  max-height: 280px; overflow: auto; margin: 0; padding: 10px; border-radius: 8px;
+  background: var(--st-canvas); color: var(--st-ink-2); font-size: 11px; line-height: 1.5;
+}
+.studio-data-messages { display: grid; gap: 8px; max-height: 320px; overflow: auto; }
+.studio-data-messages article { padding: 10px; border: 1px solid var(--st-line); border-radius: 8px; font-size: 12px; color: var(--st-ink); }
+.studio-data-messages article.missing { border-style: dashed; color: var(--st-muted); }
+.studio-data-messages article div { display: flex; gap: 8px; margin-bottom: 3px; overflow-wrap: anywhere; }
+.studio-data-messages article div span { flex: 0 0 52px; color: var(--st-muted); }
+.studio-data-messages article p { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--st-line-soft); white-space: pre-wrap; line-height: 1.5; color: var(--st-ink-2); }
+.studio-data-note, .studio-data-hint, .studio-data-empty { margin: 8px 0 0; color: var(--st-muted); font-size: 11.5px; line-height: 1.5; }
+
+/* ---------- Full node view (Input | Settings | Output) ---------- */
+.studio-step-full { margin-left: auto; white-space: nowrap; }
+.studio-ndv-backdrop {
+  position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px;
+  background: rgba(17, 20, 28, .55);
+}
+.studio-ndv {
+  display: flex; flex-direction: column; width: min(1320px, 100%); height: min(820px, 100%);
+  background: var(--st-surface); color: var(--st-ink); border: 1px solid var(--st-line); border-radius: 14px; overflow: hidden;
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, .55);
+}
+.studio-ndv-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--st-line); }
+.studio-ndv-title { flex: 1; min-width: 0; }
+.studio-ndv-title strong { display: block; font-size: 15px; font-weight: 600; }
+.studio-ndv-title p { margin: 2px 0 0; color: var(--st-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.studio-ndv-head .secondary-btn svg { vertical-align: -2px; }
+.studio-ndv-status { margin: 0; padding: 8px 16px; font-size: 12.5px; color: var(--st-ink-2); background: var(--st-canvas); border-bottom: 1px solid var(--st-line-soft); }
+.studio-ndv-status.failed { color: var(--st-bad); }
+.studio-ndv-status.skipped, .studio-ndv-status.waiting { color: color-mix(in srgb, var(--st-wait) 80%, var(--st-ink)); }
+.studio-ndv-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px minmax(0, 1fr); }
+.studio-ndv-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--st-line-soft); }
+.studio-ndv-pane:last-child { border-right: 0; }
+.studio-ndv-settings { background: var(--st-surface); }
+.studio-ndv-pane:not(.studio-ndv-settings) { background: color-mix(in srgb, var(--st-canvas) 55%, var(--st-surface)); }
+.studio-ndv-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 8px 14px; border-bottom: 1px solid var(--st-line-soft); }
+.studio-ndv-pane-head strong { font-size: 13px; font-weight: 600; }
+.studio-ndv-pane-head strong span { margin-left: 6px; color: var(--st-muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.studio-ndv-pane-body { flex: 1; min-height: 0; overflow: auto; padding: 14px; }
+.studio-ndv-pane-body .studio-data-table-wrap, .studio-ndv-pane-body .studio-data-json, .studio-ndv-pane-body .studio-data-messages { max-height: none; }
+.studio-ndv-pane-body .studio-data-table-wrap { background: var(--st-surface); }
+.studio-ndv-settings textarea { min-height: 220px; }
+
+@media (max-width: 1000px) {
+  .studio-ndv-grid { grid-template-columns: 1fr; overflow-y: auto; }
+  .studio-ndv-pane { border-right: 0; border-bottom: 1px solid var(--st-line-soft); min-height: 320px; }
 }
 
 /* ---------- Responsive + motion ---------- */
