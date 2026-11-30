@@ -15396,3 +15396,125 @@ select {
 @media (prefers-reduced-motion: reduce) {
   .studio-node, .studio-library-item, .studio-canvas .react-flow__handle, .studio-toolbar-name { transition: none; }
 }
+/* Shared pagination (10 per page) */
+.crm-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; font-size: 13px; }
+.crm-pagination-info { opacity: .7; }
+.crm-pagination-controls { display: flex; align-items: center; gap: 10px; }
+.crm-pagination-controls .secondary-btn { padding: 6px 12px; }
+.crm-pagination-controls .secondary-btn:disabled { opacity: .4; cursor: not-allowed; }
+
+/* MD Panel — five stat cards */
+.md-stats-grid { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+
+/* MD Panel — sales reps & opened leads modal */
+.md-modal { width: min(100%, 760px); }
+.md-modal .modal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.md-modal .modal-heading h2 { margin: 0 0 4px; }
+.md-back-btn { margin-bottom: 12px; }
+.md-rep-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.md-rep-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid rgba(128,128,128,.25); border-radius: 10px; background: transparent; color: inherit; cursor: pointer; text-align: left; font: inherit; }
+.md-rep-item:hover { border-color: currentColor; }
+.md-rep-name { display: flex; flex-direction: column; font-weight: 600; }
+.md-rep-name small, .md-leads-table td small { display: block; font-weight: 400; opacity: .65; font-size: 12px; }
+.md-rep-count { font-size: 13px; opacity: .8; white-space: nowrap; }
+.md-leads-table { width: 100%; border-collapse: collapse; }
+.md-leads-table th, .md-leads-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.2); }
+.md-leads-table th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
+
+
+.seasonal-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.seasonal-setting-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.seasonal-setting-info strong { font-size: 14px; }
+.seasonal-setting-info span { font-size: 12px; opacity: .75; line-height: 1.5; }
+.seasonal-setting-info small { font-size: 11px; font-weight: 700; opacity: .85; }
+.seasonal-setting .theme-switch:disabled { opacity: .6; cursor: wait; }
+
+html[data-season="christmas"]::before {
+  content: '';
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  height: 9px;
+  z-index: 999;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 6px 5px, #ef4444 0 3px, transparent 3.8px) 0 0 / 48px 9px repeat-x,
+    radial-gradient(circle at 18px 5px, #f5c842 0 3px, transparent 3.8px) 0 0 / 48px 9px repeat-x,
+    radial-gradient(circle at 30px 5px, #35b567 0 3px, transparent 3.8px) 0 0 / 48px 9px repeat-x,
+    radial-gradient(circle at 42px 5px, #4aa3f0 0 3px, transparent 3.8px) 0 0 / 48px 9px repeat-x,
+    linear-gradient(#2f7d4f, #2f7d4f) 0 1px / 100% 2px no-repeat;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .18));
+  animation: xmas-twinkle 2.8s ease-in-out infinite;
+}
+@keyframes xmas-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: .65; } }
+
+
+html[data-season="christmas"] .brand-name { position: relative; }
+html[data-season="christmas"] .brand-name::before {
+  content: '';
+  position: absolute;
+  left: var(--hat-x, -0.08em);
+  top: var(--hat-y, -0.46em);
+  width: var(--hat-w, 0.95em);
+  height: var(--hat-h, 0.8em);
+  transform: rotate(-16deg);
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 56'%3E%3Cpath d='M9 42C10 22 24 8 42 9c8 1 13 9 15 33z' fill='%23d93a49'/%3E%3Cpath d='M9 42C10 30 15 20 23 14c-3 8-3 17-2 28z' fill='%23b8202f' opacity='.55'/%3E%3Crect x='4' y='36' width='56' height='14' rx='7' fill='%23fff' stroke='%23d7dfe8' stroke-width='1.5'/%3E%3Ccircle cx='46' cy='9' r='7.5' fill='%23fff' stroke='%23d7dfe8' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat center / contain;
+  filter: drop-shadow(0 1px 1px rgba(20, 30, 60, .25));
+}
+
+/* 3. Small festive accent under page titles */
+html[data-season="christmas"] .page-heading h1::after {
+  content: '';
+  display: block;
+  width: 60px;
+  height: 4px;
+  margin-top: 8px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #e5484d 0 50%, #3fae6a 50% 100%);
+}
+
+
+html[data-season="christmas"] .topbar { border-bottom: 2px solid rgba(229, 72, 77, .28); }
+html[data-season="christmas"] .sidebar { border-right-color: rgba(63, 174, 106, .35); }
+
+#christmas-snow {
+  position: fixed;
+  inset: 0;
+  z-index: 998;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+}
+#christmas-snow span {
+  position: absolute;
+  top: -12px;
+  left: var(--x);
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  background: rgba(86, 148, 214, .85);
+  box-shadow: 0 0 4px rgba(120, 175, 235, .8);
+  opacity: .75;
+  will-change: transform;
+  animation: xmas-snow-fall var(--dur) linear var(--delay) infinite;
+}
+@keyframes xmas-snow-fall {
+  from { transform: translate3d(0, -4vh, 0); }
+  to { transform: translate3d(var(--drift), 108vh, 0); }
+}
+:root[data-theme="dark"] #christmas-snow span { background: rgba(255, 255, 255, .95); box-shadow: 0 0 5px rgba(255, 255, 255, .7); opacity: .85; }
+
+/* Respect people who prefer less motion, save battery on phones, and keep prints clean */
+@media (prefers-reduced-motion: reduce) {
+  #christmas-snow { display: none; }
+  html[data-season="christmas"]::before { animation: none; }
+}
+@media (max-width: 760px) {
+  #christmas-snow span:nth-child(n + 15) { display: none; }
+}
+@media print {
+  #christmas-snow, html[data-season="christmas"]::before { display: none !important; }
+  html[data-season="christmas"] .brand-name::before,
+  html[data-season="christmas"] .page-heading h1::after { display: none; }
+}
