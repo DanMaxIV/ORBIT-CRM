@@ -15330,11 +15330,7 @@ select {
 .md-leads-table th, .md-leads-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.2); }
 .md-leads-table th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
 
-/* ============================================================
-   SEASONAL THEME — Christmas (24 Nov – 31 Jan)
-   Everything below only applies while <html data-season="christmas"> is set.
-   Admins can switch it off for everyone in User Management.
-   ============================================================ */
+
 .seasonal-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .seasonal-setting-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .seasonal-setting-info strong { font-size: 14px; }
@@ -15342,7 +15338,6 @@ select {
 .seasonal-setting-info small { font-size: 11px; font-weight: 700; opacity: .85; }
 .seasonal-setting .theme-switch:disabled { opacity: .6; cursor: wait; }
 
-/* 1. Festive light strip across the very top (never blocks clicks) */
 html[data-season="christmas"]::before {
   content: '';
   position: fixed;
@@ -15361,8 +15356,7 @@ html[data-season="christmas"]::before {
 }
 @keyframes xmas-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: .65; } }
 
-/* 2. Santa hat on the "S" of StorhetCRM (sidebar, login and portal screens).
-   Sized in em so it scales with the text. Nudge --hat-x / --hat-y if the font ever changes. */
+
 html[data-season="christmas"] .brand-name { position: relative; }
 html[data-season="christmas"] .brand-name::before {
   content: '';
@@ -15388,11 +15382,10 @@ html[data-season="christmas"] .page-heading h1::after {
   background: linear-gradient(90deg, #e5484d 0 50%, #3fae6a 50% 100%);
 }
 
-/* Soft festive tint on the top bar edge */
+
 html[data-season="christmas"] .topbar { border-bottom: 2px solid rgba(229, 72, 77, .28); }
 html[data-season="christmas"] .sidebar { border-right-color: rgba(63, 174, 106, .35); }
 
-/* 4. Gentle snow. Purely decorative: it ignores the mouse and touch, so nothing underneath is affected. */
 #christmas-snow {
   position: fixed;
   inset: 0;
