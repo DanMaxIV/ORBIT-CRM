@@ -7068,6 +7068,133 @@ const chatInitials = name => {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 };
 
+// ── Team chat: groups ────────────────────────────────────────────────────────
+// Group conversations live in chat_conversations (is_group = true) with their members in chat_group_members.
+// Unread counts for a group are keyed "g:<conversation id>" so they never clash with a person's user id.
+const chatGroupKey = id => `g:${id}`;
+const isChatGroupKey = key => String(key || '').startsWith('g:');
+
+function ChatCreateGroupModal({ users = [], displayNameFor, onCreate, onClose }) {
+  const [name, setName] = useState('');
+  const [query, setQuery] = useState('');
+  const [picked, setPicked] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState('');
+  const shown = users.filter(u => `${displayNameFor(u.user_id, u.email)} ${u.email}`.toLowerCase().includes(query.toLowerCase()));
+  const toggle = id => setPicked(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+
+  const submit = async () => {
+    if (!name.trim()) { setFormError('Give the group a name.'); return; }
+    if (picked.length === 0) { setFormError('Pick at least one member.'); return; }
+    setBusy(true);
+    setFormError('');
+    try {
+      await onCreate(name.trim(), picked);
+    } catch (e) {
+      setFormError(e.message || 'Could not create the group.');
+      setBusy(false);
+    }
+  };
+
+  return <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
+    <div className="modal wa-group-modal" onClick={e => e.stopPropagation()}>
+      <div className="modal-heading">
+        <div><h2>New group</h2><p style={{ margin: '4px 0 0', fontSize: 12, opacity: 0.7 }}>Name it and choose who to add. You will be the group admin.</p></div>
+        <button type="button" className="icon-btn" onClick={onClose} disabled={busy} aria-label="Close"><X size={18} /></button>
+      </div>
+      <div className="wa-group-field-label">Group name</div>
+      <input type="text" value={name} maxLength={60} placeholder="e.g. Sales team" onChange={e => setName(e.target.value)} disabled={busy} autoFocus />
+      <div className="wa-group-field-label">Members ({picked.length} selected)</div>
+      <input type="text" value={query} placeholder="Search people..." onChange={e => setQuery(e.target.value)} disabled={busy} />
+      <div className="wa-pick-list">
+        {shown.length === 0 ? <div className="wa-empty-state">No people found</div> : shown.map(u => <label key={u.user_id} className="wa-pick-row">
+          <input type="checkbox" checked={picked.includes(u.user_id)} onChange={() => toggle(u.user_id)} disabled={busy} />
+          <span className="wa-avatar wa-avatar-sm">{chatInitials(displayNameFor(u.user_id, u.email))}</span>
+          <span className="wa-pick-name">{displayNameFor(u.user_id, u.email)}<small>{u.email}</small></span>
+          <span className="wa-role-tag">{roleLabel(u.role)}</span>
+        </label>)}
+      </div>
+      {formError && <div className="wa-group-error">{formError}</div>}
+      <div className="wa-group-actions">
+        <button type="button" className="secondary-btn" onClick={onClose} disabled={busy}>Cancel</button>
+        <button type="button" className="primary-btn" onClick={submit} disabled={busy}>{busy ? 'Creating…' : 'Create group'}</button>
+      </div>
+    </div>
+  </div>;
+}
+
+function ChatGroupInfoModal({ group, members = [], currentUserId, users = [], memberName, displayNameFor, onClose, onRename, onAddMembers, onRemoveMember, onLeave }) {
+  const isAdmin = members.find(m => m.user_id === currentUserId)?.role === 'admin';
+  const [name, setName] = useState(group.name || '');
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState('');
+  const [picked, setPicked] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState('');
+  const memberIds = new Set(members.map(m => m.user_id));
+  const candidates = users.filter(u => !memberIds.has(u.user_id) && `${displayNameFor(u.user_id, u.email)} ${u.email}`.toLowerCase().includes(query.toLowerCase()));
+  const ordered = [...members].sort((a, b) => (a.role === 'admin' ? 0 : 1) - (b.role === 'admin' ? 0 : 1) || memberName(a.user_id).localeCompare(memberName(b.user_id)));
+  const toggle = id => setPicked(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+
+  const run = async action => {
+    setBusy(true);
+    setFormError('');
+    try { await action(); } catch (e) { setFormError(e.message || 'Something went wrong.'); } finally { setBusy(false); }
+  };
+
+  return <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
+    <div className="modal wa-group-modal" onClick={e => e.stopPropagation()}>
+      <div className="modal-heading">
+        <div><h2>Group info</h2><p style={{ margin: '4px 0 0', fontSize: 12, opacity: 0.7 }}>{members.length} member{members.length === 1 ? '' : 's'}</p></div>
+        <button type="button" className="icon-btn" onClick={onClose} disabled={busy} aria-label="Close"><X size={18} /></button>
+      </div>
+
+      <div className="wa-group-field-label">Group name</div>
+      {isAdmin ? <div className="wa-group-rename">
+        <input type="text" value={name} maxLength={60} onChange={e => setName(e.target.value)} disabled={busy} />
+        <button type="button" className="secondary-btn" disabled={busy || !name.trim() || name.trim() === group.name} onClick={() => run(() => onRename(name))}>Save</button>
+      </div> : <strong>{group.name}</strong>}
+
+      <div className="wa-group-field-label">Members</div>
+      <div className="wa-member-list">
+        {ordered.map(m => <div className="wa-member-row" key={m.user_id}>
+          <span className="wa-avatar wa-avatar-sm">{chatInitials(memberName(m.user_id))}</span>
+          <span className="wa-member-row-body"><strong>{memberName(m.user_id)}</strong></span>
+          {m.role === 'admin' && <span className="wa-role-tag">Admin</span>}
+          {isAdmin && m.user_id !== currentUserId && <button type="button" className="secondary-btn" disabled={busy}
+            onClick={() => { if (window.confirm(`Remove ${memberName(m.user_id)} from this group?`)) run(() => onRemoveMember(m.user_id)); }}>Remove</button>}
+        </div>)}
+      </div>
+
+      {isAdmin && (adding ? <>
+        <div className="wa-group-field-label">Add people</div>
+        <input type="text" value={query} placeholder="Search people..." onChange={e => setQuery(e.target.value)} disabled={busy} />
+        <div className="wa-pick-list">
+          {candidates.length === 0 ? <div className="wa-empty-state">Everyone is already in this group</div> : candidates.map(u => <label key={u.user_id} className="wa-pick-row">
+            <input type="checkbox" checked={picked.includes(u.user_id)} onChange={() => toggle(u.user_id)} disabled={busy} />
+            <span className="wa-avatar wa-avatar-sm">{chatInitials(displayNameFor(u.user_id, u.email))}</span>
+            <span className="wa-pick-name">{displayNameFor(u.user_id, u.email)}<small>{u.email}</small></span>
+          </label>)}
+        </div>
+        <div className="wa-group-actions">
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => { setAdding(false); setPicked([]); setQuery(''); }}>Cancel</button>
+          <button type="button" className="primary-btn" disabled={busy || picked.length === 0}
+            onClick={() => run(async () => { await onAddMembers(picked); setAdding(false); setPicked([]); setQuery(''); })}>Add {picked.length || ''}</button>
+        </div>
+      </> : <div className="wa-group-actions" style={{ justifyContent: 'flex-start' }}>
+        <button type="button" className="secondary-btn" onClick={() => setAdding(true)} disabled={busy}>+ Add people</button>
+      </div>)}
+
+      {formError && <div className="wa-group-error">{formError}</div>}
+      <div className="wa-group-actions" style={{ justifyContent: 'space-between' }}>
+        <button type="button" className="secondary-btn" style={{ color: '#dc2626', borderColor: '#dc2626' }} disabled={busy}
+          onClick={() => { if (window.confirm(`Leave "${group.name}"? You will stop receiving its messages.`)) run(async () => { await onLeave(); onClose(); }); }}>Leave group</button>
+        <button type="button" className="secondary-btn" onClick={onClose} disabled={busy}>Close</button>
+      </div>
+    </div>
+  </div>;
+}
+
 function Chat({ ownerProfiles = {} }) {
   const [users, setUsers] = useState([]);
   const [selectedUser, setSelectedUser] = useState(null);
@@ -7080,12 +7207,18 @@ function Chat({ ownerProfiles = {} }) {
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMessageId, setSelectedMessageId] = useState(null);
+  const [groups, setGroups] = useState([]); // groups I belong to: [{ id, name, created_by, my_role }]
+  const [selectedGroup, setSelectedGroup] = useState(null);
+  const [groupMembers, setGroupMembers] = useState([]); // members of the open group: [{ user_id, role }]
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [showGroupInfo, setShowGroupInfo] = useState(false);
 
   const [currentUserId, setCurrentUserId] = useState(null);
   const [currentUserName, setCurrentUserName] = useState('');
   const [unreadByUser, setUnreadByUser] = useState({}); // { [senderUserId]: { count, preview, at } }
   const convMapRef = useRef({}); // conversation id -> the other person's user id
   const selectedUserRef = useRef(null);
+  const selectedKeyRef = useRef(null); // open chat: a user id, or "g:<conversation id>" for a group
   const messagesEndRef = useRef(null);
   const [showEmoji, setShowEmoji] = useState(false);
   const [emojiGroup, setEmojiGroup] = useState(0);
@@ -7140,14 +7273,16 @@ function Chat({ ownerProfiles = {} }) {
   }, []);
 
   selectedUserRef.current = selectedUser;
+  selectedKeyRef.current = selectedGroup ? chatGroupKey(selectedGroup.id) : (selectedUser?.user_id || null);
 
   async function refreshConversationMap(myId) {
-    const { data } = await supabase
-      .from('chat_conversations')
-      .select('id, user_one, user_two')
-      .or(`user_one.eq.${myId},user_two.eq.${myId}`);
+    const [{ data }, { data: groupRows }] = await Promise.all([
+      supabase.from('chat_conversations').select('id, user_one, user_two').or(`user_one.eq.${myId},user_two.eq.${myId}`),
+      supabase.from('chat_group_members').select('conversation_id').eq('user_id', myId) // errors until the group SQL is run; ignored
+    ]);
     const map = {};
     (data || []).forEach(c => { map[c.id] = c.user_one === myId ? c.user_two : c.user_one; });
+    (groupRows || []).forEach(row => { map[row.conversation_id] = chatGroupKey(row.conversation_id); });
     convMapRef.current = map;
   }
 
@@ -7201,11 +7336,12 @@ function Chat({ ownerProfiles = {} }) {
         if (!m || m.sender_id === currentUserId) return;
         let otherId = convMapRef.current[m.conversation_id];
         if (!otherId) {
-          await refreshConversationMap(currentUserId); // someone started a brand-new conversation with me
+          await refreshConversationMap(currentUserId); // someone started a brand-new conversation (or group) with me
+          fetchGroups(currentUserId);
           otherId = convMapRef.current[m.conversation_id];
         }
         if (!otherId) return;
-        if (selectedUserRef.current?.user_id === otherId) {
+        if (selectedKeyRef.current === otherId) {
           markConversationRead(m.conversation_id, otherId, m.created_at);
           return;
         }
@@ -7213,6 +7349,11 @@ function Chat({ ownerProfiles = {} }) {
           ...prev,
           [otherId]: { count: (prev[otherId]?.count || 0) + 1, preview: chatPreview(m), at: m.created_at }
         }));
+      })
+      // Someone added me to a group: show it without a reload.
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_group_members', filter: `user_id=eq.${currentUserId}` }, () => {
+        refreshConversationMap(currentUserId);
+        fetchGroups(currentUserId);
       })
       .subscribe();
 
@@ -7228,6 +7369,16 @@ function Chat({ ownerProfiles = {} }) {
   const nameOfUser = userId => {
     const u = users.find(x => x.user_id === userId);
     return u ? displayNameFor(u.user_id, u.email) : 'Someone';
+  };
+  const nameOfKey = key => isChatGroupKey(key)
+    ? (groups.find(g => chatGroupKey(g.id) === key)?.name || 'Group')
+    : nameOfUser(key);
+  // Name shown above a message in a group; people who have since left or been deactivated are not in the contact list.
+  const memberName = userId => {
+    if (userId === currentUserId) return 'You';
+    const u = users.find(x => x.user_id === userId);
+    if (u) return displayNameFor(u.user_id, u.email);
+    return String(ownerProfiles[userId] || '').trim() || 'Former member';
   };
   const unreadEntries = Object.entries(unreadByUser);
   const totalUnread = unreadEntries.reduce((sum, [, e]) => sum + e.count, 0);
@@ -7250,6 +7401,7 @@ function Chat({ ownerProfiles = {} }) {
 
     if (user?.id) {
       fetchUsers(user.id);
+      fetchGroups(user.id);
     }
   }
 
@@ -7275,10 +7427,154 @@ function Chat({ ownerProfiles = {} }) {
     setLoadingUsers(false);
   }
 
+  // ── Groups ──────────────────────────────────────────────────────────────
+  async function fetchGroups(myUserId) {
+    const { data, error: groupError } = await supabase
+      .from('chat_group_members')
+      .select('role, conversation_id, chat_conversations(id, name, created_by, created_at, is_group)')
+      .eq('user_id', myUserId);
+    if (groupError) {
+      // The group tables come from the group chat SQL file; direct chats keep working without them.
+      if (!['42P01', 'PGRST205', 'PGRST200'].includes(groupError.code)) console.error('Failed to load groups:', groupError);
+      setGroups([]);
+      return;
+    }
+    setGroups((data || [])
+      .filter(row => row.chat_conversations)
+      .map(row => ({ ...row.chat_conversations, my_role: row.role }))
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''))));
+  }
+
+  async function fetchGroupMembers(conversationId) {
+    const { data, error: memberError } = await supabase
+      .from('chat_group_members')
+      .select('user_id, role, joined_at')
+      .eq('conversation_id', conversationId)
+      .order('joined_at', { ascending: true });
+    if (memberError) {
+      console.error('Failed to load group members:', memberError);
+      setError('Unable to load group members.');
+      return [];
+    }
+    setGroupMembers(data || []);
+    return data || [];
+  }
+
+  // Sends a "new_chat" notification to each person (never to myself).
+  async function notifyChatUsers(userIds, title, message) {
+    const rows = [...new Set(userIds || [])]
+      .filter(id => id && id !== currentUserId)
+      .map(user_id => ({ user_id, type: 'new_chat', title, message, link: 'Chat' }));
+    if (!rows.length) return;
+    const { error: notificationError } = await supabase.from('notifications').insert(rows);
+    if (notificationError) console.error('Failed to create chat notification:', notificationError);
+  }
+
+  async function openGroup(group) {
+    if (!currentUserId || !group?.id) return;
+    setSelectedUser(null);
+    setSelectedGroup(group);
+    setConversation(group);
+    setShowGroupInfo(false);
+    setMessages([]);
+    setGroupMembers([]);
+    setLoadingMessages(true);
+    setError('');
+    const [loadedMessages] = await Promise.all([fetchMessages(group.id), fetchGroupMembers(group.id)]);
+    convMapRef.current[group.id] = chatGroupKey(group.id);
+    const newest = (loadedMessages || []).reduce((latest, m) => (!latest || new Date(m.created_at) > new Date(latest) ? m.created_at : latest), null);
+    markConversationRead(group.id, chatGroupKey(group.id), newest);
+    setLoadingMessages(false);
+  }
+
+  async function createGroup(name, memberIds) {
+    const { data, error: createError } = await supabase.rpc('create_chat_group', { p_name: name, p_member_ids: memberIds });
+    if (createError) {
+      throw new Error(['PGRST202', '42883', '42P01', 'PGRST205'].includes(createError.code)
+        ? 'Group chat is not set up yet. Run the group chat SQL file in Supabase.'
+        : createError.message);
+    }
+    const group = { ...data, my_role: 'admin' };
+    setGroups(prev => [group, ...prev.filter(g => g.id !== group.id)]);
+    await notifyChatUsers(memberIds, `Added to ${group.name}`, `${myDisplayName} added you to the group "${group.name}".`);
+    setShowCreateGroup(false);
+    await openGroup(group);
+  }
+
+  async function addGroupMembers(userIds) {
+    if (!selectedGroup || !userIds.length) return;
+    const { error: addError } = await supabase
+      .from('chat_group_members')
+      .insert(userIds.map(user_id => ({ conversation_id: selectedGroup.id, user_id, role: 'member' })));
+    if (addError) throw new Error(addError.message);
+    await fetchGroupMembers(selectedGroup.id);
+    await notifyChatUsers(userIds, `Added to ${selectedGroup.name}`, `${myDisplayName} added you to the group "${selectedGroup.name}".`);
+  }
+
+  async function removeGroupMember(userId) {
+    if (!selectedGroup) return;
+    const { data, error: removeError } = await supabase
+      .from('chat_group_members')
+      .delete()
+      .eq('conversation_id', selectedGroup.id)
+      .eq('user_id', userId)
+      .select('user_id');
+    if (removeError) throw new Error(removeError.message);
+    if (!data?.length) throw new Error('Only group admins can remove members.');
+    setGroupMembers(prev => prev.filter(m => m.user_id !== userId));
+  }
+
+  async function renameGroup(name) {
+    const trimmed = String(name || '').trim();
+    if (!selectedGroup) return;
+    if (!trimmed) throw new Error('Group name cannot be empty.');
+    const { data, error: renameError } = await supabase
+      .from('chat_conversations')
+      .update({ name: trimmed })
+      .eq('id', selectedGroup.id)
+      .select('id, name')
+      .maybeSingle();
+    if (renameError) throw new Error(renameError.message);
+    if (!data) throw new Error('Only group admins can rename the group.');
+    setGroups(prev => prev.map(g => g.id === data.id ? { ...g, name: data.name } : g));
+    setSelectedGroup(prev => prev ? { ...prev, name: data.name } : prev);
+  }
+
+  async function leaveGroup() {
+    if (!selectedGroup || !currentUserId) return;
+    const groupId = selectedGroup.id;
+    const others = groupMembers.filter(m => m.user_id !== currentUserId);
+    const iAmAdmin = groupMembers.find(m => m.user_id === currentUserId)?.role === 'admin';
+    // A group should never be left without an admin: hand the role to the longest-standing member.
+    if (iAmAdmin && others.length > 0 && !others.some(m => m.role === 'admin')) {
+      const { error: promoteError } = await supabase.from('chat_group_members').update({ role: 'admin' }).eq('conversation_id', groupId).eq('user_id', others[0].user_id);
+      if (promoteError) throw new Error(promoteError.message);
+    }
+    const { data, error: leaveError } = await supabase
+      .from('chat_group_members')
+      .delete()
+      .eq('conversation_id', groupId)
+      .eq('user_id', currentUserId)
+      .select('user_id');
+    if (leaveError) throw new Error(leaveError.message);
+    if (!data?.length) throw new Error('Could not leave the group.');
+    delete convMapRef.current[groupId];
+    setUnreadByUser(prev => { const next = { ...prev }; delete next[chatGroupKey(groupId)]; return next; });
+    setGroups(prev => prev.filter(g => g.id !== groupId));
+    setSelectedGroup(null);
+    setConversation(null);
+    setMessages([]);
+    setGroupMembers([]);
+    setShowGroupInfo(false);
+  }
+
   async function openConversation(user) {
     if (!currentUserId || !user?.user_id) return;
 
     setSelectedUser(user);
+    setSelectedGroup(null);
+    setGroupMembers([]);
+    setShowGroupInfo(false);
     setMessages([]);
     setLoadingMessages(true);
     setError('');
@@ -7409,29 +7705,15 @@ function Chat({ ownerProfiles = {} }) {
 
       return [...prev, data];
     });
-    const recipientId =
-      conversation.user_one === currentUserId
-        ? conversation.user_two
-        : conversation.user_one;
-
-    if (recipientId !== currentUserId) {
-      const { error: notificationError } = await supabase
-        .from('notifications')
-        .insert({
-          user_id: recipientId,
-          type: 'new_chat',
-          title: myDisplayName ? `New message from ${myDisplayName}` : 'New chat message',
-          message: body || `📎 ${pendingFile?.name || 'Attachment'}`,
-          link: 'Chat'
-        });
-
-      if (notificationError) {
-        console.error(
-          'Failed to create chat notification:',
-          notificationError
-        );
-      }
-    }
+    const isGroupChat = !!selectedGroup;
+    const recipientIds = isGroupChat
+      ? groupMembers.map(m => m.user_id)
+      : [conversation.user_one === currentUserId ? conversation.user_two : conversation.user_one];
+    await notifyChatUsers(
+      recipientIds,
+      isGroupChat ? `${myDisplayName} in ${selectedGroup.name}` : (myDisplayName ? `New message from ${myDisplayName}` : 'New chat message'),
+      body || `📎 ${pendingFile?.name || 'Attachment'}`
+    );
     setMessageText('');
     setPendingFile(null);
     setSending(false);
@@ -7501,12 +7783,13 @@ function Chat({ ownerProfiles = {} }) {
     };
   }, [conversation?.id]);
 
+  const filteredGroups = groups.filter(g => String(g.name || '').toLowerCase().includes(searchQuery.toLowerCase()));
   const filteredUsers = users.filter(u =>
     `${displayNameFor(u.user_id, u.email)} ${u.email}`.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   return (
-    <div className={`wa-layout ${selectedUser ? 'has-active-chat' : ''}`}>
+    <div className={`wa-layout ${selectedUser || selectedGroup ? 'has-active-chat' : ''}`}>
 
       <div className="wa-sidebar">
         <div className="wa-sidebar-header">
@@ -7517,12 +7800,17 @@ function Chat({ ownerProfiles = {} }) {
             <button
               type="button"
               title="Open conversation"
-              onClick={() => { const u = users.find(x => x.user_id === latestUnread[0]); if (u) openConversation(u); }}
+              onClick={() => {
+                const key = latestUnread[0];
+                if (isChatGroupKey(key)) { const g = groups.find(x => chatGroupKey(x.id) === key); if (g) openGroup(g); return; }
+                const u = users.find(x => x.user_id === key);
+                if (u) openConversation(u);
+              }}
               style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px', border: 0, background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' }}
             >
               <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
                 <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13 }}>
-                  {nameOfUser(latestUnread[0])}{unreadEntries.length > 1 ? ` +${unreadEntries.length - 1} more` : ''}
+                  {nameOfKey(latestUnread[0])}{unreadEntries.length > 1 ? ` +${unreadEntries.length - 1} more` : ''}
                 </strong>
                 <small style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.75 }}>{latestUnread[1].preview}</small>
               </span>
@@ -7535,6 +7823,7 @@ function Chat({ ownerProfiles = {} }) {
             </button>
           ) : <span style={{ flex: 1 }} />}
           <div className="wa-header-actions">
+            <button type="button" className="wa-icon-btn" title="New group" aria-label="New group" onClick={() => setShowCreateGroup(true)}><Users size={18} /></button>
             <button className="wa-icon-btn" title="New Chat"><MessageCircle size={18} /></button>
             <button className="wa-icon-btn" title="Menu"><MoreHorizontal size={18} /></button>
           </div>
@@ -7545,7 +7834,7 @@ function Chat({ ownerProfiles = {} }) {
             <Search size={15} />
             <input
               type="text"
-              placeholder="Search contacts..."
+              placeholder="Search contacts and groups..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -7553,6 +7842,34 @@ function Chat({ ownerProfiles = {} }) {
         </div>
 
         <div className="wa-contacts-list">
+          {filteredGroups.length > 0 && <div className="wa-section-label">Groups</div>}
+          {filteredGroups.map(group => {
+            const unread = unreadByUser[chatGroupKey(group.id)];
+            return (
+              <div
+                key={group.id}
+                className={`wa-contact-tile ${selectedGroup?.id === group.id ? 'active' : ''}`}
+                onClick={() => openGroup(group)}
+              >
+                <div className="wa-avatar wa-avatar-group"><Users size={17} /></div>
+                <div className="wa-contact-body">
+                  <div className="wa-contact-top">
+                    <span className="wa-contact-name" style={unread ? { fontWeight: 700 } : undefined}>{group.name}</span>
+                    {unread && (
+                      <span style={{ marginLeft: 'auto', minWidth: 20, height: 20, padding: '0 6px', borderRadius: 999, background: '#ef4444', color: '#fff', fontSize: 11, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                        {unread.count > 99 ? '99+' : unread.count}
+                      </span>
+                    )}
+                  </div>
+                  <div className="wa-contact-bottom">
+                    <span className="wa-last-msg">{unread?.preview || 'Group chat'}</span>
+                    <span className="wa-role-tag">Group</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {filteredGroups.length > 0 && <div className="wa-section-label">Contacts</div>}
           {loadingUsers ? (
             <div className="wa-empty-state">Loading users...</div>
           ) : filteredUsers.length === 0 ? (
@@ -7588,12 +7905,12 @@ function Chat({ ownerProfiles = {} }) {
       </div>
 
       <div className="wa-chat-panel">
-        {!selectedUser ? (
+        {!selectedUser && !selectedGroup ? (
           <div className="wa-welcome-screen">
             <div className="wa-welcome-content">
               <MessageCircle size={48} />
-              <h2>Select a contact</h2>
-              <p>Choose a conversation from the left to start messaging.</p>
+              <h2>Select a contact or group</h2>
+              <p>Choose a conversation from the left, or create a group with the group button.</p>
             </div>
           </div>
         ) : (
@@ -7601,25 +7918,40 @@ function Chat({ ownerProfiles = {} }) {
             <div className="wa-chat-header">
               <button
                 className="wa-back-btn"
-                onClick={() => setSelectedUser(null)}
+                onClick={() => { setSelectedUser(null); setSelectedGroup(null); setShowGroupInfo(false); }}
                 title="Back to contacts"
               >
                 ←
               </button>
 
-              <div className="wa-avatar">
-                {chatInitials(displayNameFor(selectedUser.user_id, selectedUser.email))}
-              </div>
+              {selectedGroup ? (
+                <>
+                  <div className="wa-avatar wa-avatar-group"><Users size={17} /></div>
+                  <button type="button" className="wa-chat-info wa-chat-info-btn" onClick={() => setShowGroupInfo(true)} title="Group info">
+                    <strong>{selectedGroup.name}</strong>
+                    <span>{groupMembers.length > 0 ? `${groupMembers.length} members · tap for group info` : 'Group chat'}</span>
+                  </button>
+                  <div className="wa-header-actions">
+                    <button type="button" className="wa-icon-btn" title="Group info" aria-label="Group info" onClick={() => setShowGroupInfo(true)}><MoreHorizontal size={18} /></button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="wa-avatar">
+                    {chatInitials(displayNameFor(selectedUser.user_id, selectedUser.email))}
+                  </div>
 
-              <div className="wa-chat-info">
-                <strong>{displayNameFor(selectedUser.user_id, selectedUser.email)}</strong>
-                <span>Active now · {roleLabel(selectedUser.role)}</span>
-              </div>
+                  <div className="wa-chat-info">
+                    <strong>{displayNameFor(selectedUser.user_id, selectedUser.email)}</strong>
+                    <span>Active now · {roleLabel(selectedUser.role)}</span>
+                  </div>
 
-              <div className="wa-header-actions">
-                <button className="wa-icon-btn"><Search size={18} /></button>
-                <button className="wa-icon-btn"><MoreHorizontal size={18} /></button>
-              </div>
+                  <div className="wa-header-actions">
+                    <button className="wa-icon-btn"><Search size={18} /></button>
+                    <button className="wa-icon-btn"><MoreHorizontal size={18} /></button>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="wa-chat-messages">
@@ -7640,6 +7972,7 @@ function Chat({ ownerProfiles = {} }) {
                       onClick={() => setSelectedMessageId(message.id)}
                     >
                       <div className="wa-msg-bubble">
+                        {selectedGroup && !mine && <div className="wa-msg-sender">{memberName(message.sender_id)}</div>}
                         {message.attachment_path && <ChatAttachment message={message} />}
                         {message.body && <div className="wa-msg-text">{message.body}</div>}
                         {mine && selectedMessageId === message.id && (
@@ -7728,6 +8061,10 @@ function Chat({ ownerProfiles = {} }) {
         )}
       </div>
       {error && <div className="wa-error-toast">{error}</div>}
+      {showCreateGroup && <ChatCreateGroupModal users={users} displayNameFor={displayNameFor} onCreate={createGroup} onClose={() => setShowCreateGroup(false)} />}
+      {showGroupInfo && selectedGroup && <ChatGroupInfoModal key={selectedGroup.id} group={selectedGroup} members={groupMembers} currentUserId={currentUserId} users={users}
+        memberName={memberName} displayNameFor={displayNameFor} onClose={() => setShowGroupInfo(false)}
+        onRename={renameGroup} onAddMembers={addGroupMembers} onRemoveMember={removeGroupMember} onLeave={leaveGroup} />}
     </div>
   );
 }

@@ -7109,7 +7109,7 @@ select {
   background: #fafbfc !important;
   border-color: var(--orbit-border) !important;
   color: #7d8797;
-  font-size: 15px;
+  font-size: 10px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: .65px;
@@ -14596,6 +14596,96 @@ select {
 .requisition-form label > input[readonly] {
   cursor: not-allowed;
 }
+/* Group chat */
+.wa-section-label {
+  padding: 10px 16px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted, #64748b);
+}
+
+.wa-avatar-group { background: #10b981; }
+.wa-avatar-sm { width: 30px; height: 30px; font-size: 11px; }
+
+button.wa-chat-info-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wa-msg-sender {
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0693e3;
+}
+
+.wa-group-modal { width: min(100%, 460px); }
+.wa-group-modal input[type="text"] { display: block; width: 100%; box-sizing: border-box; }
+.wa-group-modal .primary-btn { width: auto; margin-top: 0; }
+
+.wa-group-field-label {
+  margin: 16px 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.75;
+}
+
+.wa-group-rename { display: flex; gap: 8px; align-items: center; }
+.wa-group-rename input[type="text"] { margin-top: 0; }
+
+.wa-pick-list {
+  max-height: 220px;
+  margin-top: 8px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid rgba(127, 127, 127, 0.25);
+  border-radius: 10px;
+}
+
+.wa-group-modal label.wa-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 6px;
+  border-radius: 8px;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wa-group-modal label.wa-pick-row:hover { background: rgba(127, 127, 127, 0.12); }
+
+.wa-group-modal label.wa-pick-row input[type="checkbox"] {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+}
+
+.wa-pick-name { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; text-overflow: ellipsis; }
+.wa-pick-name small { opacity: 0.65; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.wa-member-list { margin-top: 6px; }
+.wa-member-row { display: flex; align-items: center; gap: 10px; padding: 7px 2px; }
+.wa-member-row-body { flex: 1; min-width: 0; font-size: 13px; }
+
+.wa-group-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.wa-group-error { margin-top: 12px; color: #dc2626; font-size: 12px; }
+
+:root[data-theme="dark"] .wa-section-label { color: var(--text-muted, #9da8b8); }
+:root[data-theme="dark"] .wa-msg-sender { color: #5cc0ff; }
+
 /* Requisition workflow additions */
 .requisition-status.cancelled {
   background: #eceef3;
