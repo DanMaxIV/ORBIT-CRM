@@ -32,6 +32,8 @@ import { asBlob as htmlToDocxBlob } from 'html-docx-js-typescript';
 import Tesseract from 'tesseract.js';
 import { ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls, MiniMap, useNodesState, useEdgesState, addEdge, Handle, Position, useReactFlow } from '@xyflow/react';
 import { Clock, Cake, GitBranch, Repeat, Square } from 'lucide-react';
+import { ShieldCheck, UserCheck } from 'lucide-react';
+import { ClockInButton, AttendancePage, AuditLogPage } from './Attendance';
 
 // STUDIO_CSS_IMPORT_MARKER
 
@@ -2485,29 +2487,90 @@ function App() {
     setRequisitions(data || []);
   }
 
+  // Requisition workflow: staff submit -> an approver (HR, MD or Admin) approves or rejects with a note
+  // -> the requester is notified. Requesters can cancel their own Pending requests; HR and Admin can delete.
+  // Who can approve/delete is set by REQUISITION_APPROVER_ROLES / REQUISITION_DELETER_ROLES (near the Requisition page).
   async function submitRequisition({ department, requestType, description, startDate, endDate }) {
     const { data, error } = await supabase.from('requisitions').insert([{
       requester_id: session.user.id, employee_name: displayUserName, employee_email: session.user.email,
-      department, request_type: requestType, description, start_date: startDate, end_date: endDate
+      department, request_type: requestType, description, start_date: startDate, end_date: endDate, status: 'Pending'
     }]).select('*').single();
     if (error) {
       console.error('Error submitting requisition:', error);
       throw new Error(['42P01', 'PGRST205'].includes(error.code) ? 'Requisitions are not set up yet. Run the requisitions SQL file in Supabase.' : error.message);
     }
     setRequisitions(prev => [data, ...prev]);
-    // Requisition alerts go only to active HR, MD (manager), and Admin users.
-    await notifyRoles(
-      ['hr', 'manager', 'admin'],
-      'New requisition submitted',
-      `${displayUserName || session.user.email} submitted ${data.request_type || requestType} (${data.department || department}) for approval.`,
-      'HR Panel'
-    );
+    const summary = `${displayUserName || session.user.email} submitted ${data.request_type || requestType} (${data.department || department}) for approval.`;
+    // HR works from the HR Panel; MD and Admin review from the Requisition page. Nobody is alerted about their own request.
+    await notifyRoles(['hr'], 'New requisition submitted', summary, 'HR Panel', session.user.id);
+    await notifyRoles(['manager', 'admin'], 'New requisition submitted', summary, 'Requisition', session.user.id);
     showToast('Request submitted. HR, MD and Admin have been notified.');
   }
 
+  async function decideRequisition(id, status, note = '') {
+    if (!canDecideRequisitions(authorizationProfile?.role)) {
+      throw new Error('Only HR, MD or Admin can approve or reject requisitions.');
+    }
+    if (!['Approved', 'Rejected'].includes(status)) {
+      throw new Error('Invalid requisition decision.');
+    }
+    const request = requisitions.find(item => item.id === id);
+    if (!request) throw new Error('This requisition could not be found. Refresh and try again.');
+    if (request.requester_id === session.user.id) throw new Error('You cannot approve or reject your own request.');
+    if (!isPendingRequisition(request)) throw new Error(`${requisitionNumber(request)} has already been ${requisitionStatusOf(request).toLowerCase()}.`);
+    const decisionNote = String(note || '').trim();
+    if (status === 'Rejected' && !decisionNote) throw new Error('Please add a short reason when rejecting a request.');
+    // Only update a row that is still Pending, so two approvers cannot overwrite each other's decision.
+    const { data, error } = await supabase
+      .from('requisitions')
+      .update({ status, decision_note: decisionNote || null, decided_by: session.user.id, decided_at: new Date().toISOString() })
+      .eq('id', id)
+      .or('status.eq.Pending,status.is.null')
+      .select('*')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      await fetchRequisitions();
+      throw new Error('Someone else already decided or changed this request. The list has been refreshed.');
+    }
+    setRequisitions(prev => prev.map(item => item.id === id ? data : item));
+    if (request.requester_id) {
+      await notifyRolesByUser(
+        [request.requester_id],
+        `Requisition ${status.toLowerCase()}`,
+        `Your ${request.request_type || 'requisition'} (${requisitionNumber(request)}) has been ${status.toLowerCase()} by ${displayUserName || 'an approver'}.${decisionNote ? ` Note: ${decisionNote}` : ''}`,
+        'Requisition'
+      );
+    }
+    showToast(`${requisitionNumber(request)} ${status.toLowerCase()}.`);
+    return data;
+  }
+
+  async function cancelRequisition(id) {
+    const request = requisitions.find(item => item.id === id);
+    if (!request) throw new Error('This requisition could not be found. Refresh and try again.');
+    if (request.requester_id !== session.user.id) throw new Error('You can only cancel your own requests.');
+    if (!isPendingRequisition(request)) throw new Error('Only pending requests can be cancelled.');
+    const { data, error } = await supabase
+      .from('requisitions')
+      .update({ status: 'Cancelled' })
+      .eq('id', id)
+      .eq('requester_id', session.user.id)
+      .or('status.eq.Pending,status.is.null')
+      .select('*')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      await fetchRequisitions();
+      throw new Error('This request has already been decided, so it can no longer be cancelled. The list has been refreshed.');
+    }
+    setRequisitions(prev => prev.map(item => item.id === id ? data : item));
+    showToast(`${requisitionNumber(request)} cancelled.`);
+  }
+
   async function deleteRequisition(id) {
-    if (authorizationProfile?.role !== 'hr') {
-      throw new Error('Only HR can delete requisitions.');
+    if (!canDeleteRequisitions(authorizationProfile?.role)) {
+      throw new Error('Only HR or Admin can delete requisitions.');
     }
     const request = requisitions.find(item => item.id === id);
     if (!request) throw new Error('This requisition could not be found. Refresh and try again.');
@@ -2515,35 +2578,6 @@ function App() {
     if (error) throw error;
     setRequisitions(prev => prev.filter(item => item.id !== id));
     showToast(`${requisitionNumber(request)} deleted.`);
-  }
-
-  async function updateRequisitionStatus(id, status) {
-    if (authorizationProfile?.role !== 'hr') {
-      throw new Error('Only HR can approve or reject requisitions.');
-    }
-    if (!['Approved', 'Rejected'].includes(status)) {
-      throw new Error('Invalid requisition decision.');
-    }
-    const request = requisitions.find(item => item.id === id);
-    if (!request) throw new Error('This requisition could not be found. Refresh and try again.');
-    const { data, error } = await supabase
-      .from('requisitions')
-      .update({ status })
-      .eq('id', id)
-      .select('*')
-      .single();
-    if (error) throw error;
-    setRequisitions(prev => prev.map(item => item.id === id ? data : item));
-    if (request.requester_id && request.requester_id !== session.user.id) {
-      await notifyRolesByUser(
-        [request.requester_id],
-        `Requisition ${status.toLowerCase()}`,
-        `Your ${request.request_type || 'requisition'} (${requisitionNumber(request)}) has been ${status.toLowerCase()} by HR.`,
-        'Requisition'
-      );
-    }
-    showToast(`Requisition ${status.toLowerCase()}.`);
-    return data;
   }
 
   function datasetLoaders(key) {
@@ -2852,10 +2886,10 @@ function App() {
     }
   }
 
-  async function notifyRoles(roles, title, message, link) {
+  async function notifyRoles(roles, title, message, link, excludeUserId = null) {
     const { data: recipients, error } = await supabase.from('authorized_users').select('user_id, role').eq('status', 'active').in('role', roles).not('user_id', 'is', null);
     if (error) { console.error('Could not find notification recipients:', error); return; }
-    await notifyRolesByUser((recipients || []).map(row => row.user_id), title, message, link);
+    await notifyRolesByUser((recipients || []).map(row => row.user_id).filter(id => id !== excludeUserId), title, message, link);
   }
 
   async function rejectCommercialRecord(type, id, note) {
@@ -3562,6 +3596,7 @@ function App() {
     const role = authorizationProfile?.role;
     const allowedPanel = rolePanelFor(role);
     if (page === 'UserManagement' && !isAdminRole(role)) setPage('Dashboard');
+    if (['Attendance', 'Audit Log'].includes(page) && !isSystemAdminOrMD(role)) setPage('Dashboard');
     if (['MD Panel', 'HOS Panel', 'HR Panel', 'Technical Support Panel'].includes(page) && page !== allowedPanel) setPage('Dashboard');
   }, [authorized, authorizationProfile?.role, page]);
   // Fetch notifications 
@@ -4542,23 +4577,6 @@ function App() {
       prev.filter((activity) => activity.id !== id)
     );
   }
-  async function deleteRequisitions(id) {
-    const confirmed = window.confirm(
-      'Are you sure you want to delete this request?'
-    );
-    if (!confirmed) return;
-    const { error } = await supabase
-      .from('requisitions')
-      .delete()
-      .eq('id', id);
-    if (error) {
-      console.error('Error deleting request:', error);
-      alert(error.message);
-      return;
-    }
-    setRequisitions(prev => prev.filter(requisition => requisition.id !== id));
-
-  }
   async function addTicket(e) {
     e.preventDefault();
     setTicketError('');
@@ -4747,12 +4765,20 @@ function App() {
             ))}
           </div>
         ))}
-        {isAdminRole(authorizationProfile?.role) && (
+        {isSystemAdminOrMD(authorizationProfile?.role) && (
           <div className="nav-section" style={{ marginBottom: 10 }}>
             <div className="nav-section-title" style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", opacity: .55, padding: "10px 14px 6px", textTransform: "uppercase" }}>Administration</div>
-            <button className={`nav-item ${page === 'UserManagement' ? 'active' : ''}`} onClick={() => { setPage('UserManagement'); setSidebarOpen(false); }}>
-              <UserCog size={18} /><span>User Management</span>
+            <button className={`nav-item ${page === 'Attendance' ? 'active' : ''}`} onClick={() => { setPage('Attendance'); setSidebarOpen(false); }}>
+              <UserCheck size={18} /><span>Attendance</span>
             </button>
+            <button className={`nav-item ${page === 'Audit Log' ? 'active' : ''}`} onClick={() => { setPage('Audit Log'); setSidebarOpen(false); }}>
+              <ShieldCheck size={18} /><span>Audit Log</span>
+            </button>
+            {isAdminRole(authorizationProfile?.role) && (
+              <button className={`nav-item ${page === 'UserManagement' ? 'active' : ''}`} onClick={() => { setPage('UserManagement'); setSidebarOpen(false); }}>
+                <UserCog size={18} /><span>User Management</span>
+              </button>
+            )}
           </div>
         )}
       </nav>
@@ -4870,7 +4896,7 @@ function App() {
             {page === 'MD Panel' && ['manager', 'admin'].includes(authorizationProfile?.role) && <MDPanel deals={deals} quotes={quotes} invoices={invoices} customers={customers} leads={leads} staffUsers={staffUsers} ownerProfiles={ownerProfiles} formatAmount={formatAmount} onApprove={approveCommercialRecord} onReject={rejectCommercialRecord} onInviteStaff={inviteStaffWorker} onOpenInviteEmail={openCompose} staffInvitations={staffInvitations} onRevokeStaffInvitation={revokeStaffInvitation} staffInvitationActionId={staffInvitationActionId} setPage={setPage} />}
 
             {page === 'HOS Panel' && authorizationProfile?.role === 'head_of_sales' && <HOSPanel deals={deals} quotes={quotes} invoices={invoices} quoteItems={quoteItems} tickets={tickets} ownerProfiles={ownerProfiles} formatAmount={formatAmount} currentUserId={session.user.id} role={authorizationProfile?.role} setPage={setPage} onApprove={approveCommercialRecord} onReject={rejectCommercialRecord} />}
-            {page === 'HR Panel' && authorizationProfile?.role === 'hr' && <HRPanel activities={activities} authorizedUsers={authorizedUsers} ownerProfiles={ownerProfiles} customers={customers} leads={leads} requisitions={requisitions} requisitionError={requisitionError} onUpdateRequisitionStatus={updateRequisitionStatus} onDeleteRequisition={deleteRequisition} />}
+            {page === 'HR Panel' && authorizationProfile?.role === 'hr' && <HRPanel activities={activities} authorizedUsers={authorizedUsers} ownerProfiles={ownerProfiles} customers={customers} leads={leads} requisitions={requisitions} requisitionError={requisitionError} currentUserId={session.user.id} onDecideRequisition={decideRequisition} onCancelRequisition={cancelRequisition} onDeleteRequisition={deleteRequisition} />}
             {page === 'Technical Support Panel' && authorizationProfile?.role === 'technical_support' && <TechnicalSupportPanel tickets={tickets} customers={customers} formatAmount={formatAmount} currentUserId={session.user.id} ticketError={ticketError} onAddTicket={() => { setTicketError(''); setNewTicket(t => ({ ...t, customer_id: '' })); setShowTicketForm(true); }} onStatusChange={updateTicketStatus} onDeleteTicket={deleteTicket} onEditTicket={ticket => { setEditTicketError(''); setEditingTicket(ticket); }} onViewTicket={setSelectedTicket} isAdmin={isAdminRole(authorizationProfile?.role)} role={authorizationProfile?.role} canManage={canManageTicket} staffName={staffName} staffOptions={getStaffOptions()} onAssign={assignTicket} setPage={setPage} />}
             {page === 'Customers' && (
               <Customers customers={filteredCustomers}
@@ -4897,7 +4923,7 @@ function App() {
             {page === 'Calendar' && <CalendarPage events={calendarEvents} customers={customers} onAdd={addCalendarEvent} onUpdate={updateCalendarEvent} onDelete={deleteCalendarEvent} onRefresh={fetchCalendarEvents} />}
             {page === 'Quotes' && <Quotes quotes={quotes} products={products} deals={deals} dealProducts={dealProducts} customers={customers} quoteItems={quoteItems} onLoadQuoteItems={loadQuoteItems} onAdd={addQuote} onUpdate={updateQuote} onDelete={deleteQuote} formatAmount={formatAmount} currentUserId={session.user.id} isAdmin={isAdminRole(authorizationProfile?.role)} role={authorizationProfile?.role} onSendToHOS={sendQuoteToHOS} initialDealId={commercialLaunch?.type === 'quote' ? commercialLaunch.dealId : ''} dealFilterId={commercialView?.type === 'quotes' ? commercialView.dealId : ''} onLaunchConsumed={() => setCommercialLaunch(null)} onCreateInvoice={launchInvoiceFromQuote} />}
             {page === 'Invoices' && <Invoices invoices={invoices} payments={payments} customers={customers} products={products} deals={deals} dealProducts={dealProducts} quotes={quotes} onAdd={addInvoice} onUpdate={updateInvoice} onDelete={deleteInvoice} onAddPayment={addPayment} formatAmount={formatAmount} currentUserId={session.user.id} isAdmin={isAdminRole(authorizationProfile?.role)} role={authorizationProfile?.role} onSendToHOS={sendInvoiceToHOS} onLoadInvoiceItems={loadInvoiceItems} onLoadQuoteItems={loadQuoteItems} initialDealId={commercialLaunch?.type === 'invoice' ? commercialLaunch.dealId : ''} initialQuoteId={commercialLaunch?.type === 'invoice' ? commercialLaunch.quoteId : ''} dealFilterId={commercialView?.type === 'invoices' ? commercialView.dealId : ''} onLaunchConsumed={() => setCommercialLaunch(null)} />}
-            {page === 'Requisition' && <Requisition requisitions={requisitions} error={requisitionError} currentUserId={session.user.id} role={authorizationProfile?.role} employeeName={displayUserName} employeeEmail={session.user.email} onDelete={deleteRequisitions} onSubmit={submitRequisition} />}
+            {page === 'Requisition' && <Requisition requisitions={requisitions} error={requisitionError} currentUserId={session.user.id} role={authorizationProfile?.role} employeeName={displayUserName} employeeEmail={session.user.email} ownerProfiles={ownerProfiles} onSubmit={submitRequisition} onDecide={decideRequisition} onCancel={cancelRequisition} onDelete={deleteRequisition} />}
             {page === 'Documents' && <Documents documents={documents} customers={customers} onUpload={uploadDocument} onDownload={downloadDocument} onDelete={deleteDocument} crmDocuments={crmDocuments} crmDocumentError={crmDocumentError} onSaveDoc={saveCrmDocument} onDeleteDoc={deleteCrmDocument} />}
             {page === 'Automation' && <AutomationStudio showToast={showToast} />}
             {page === 'Segments' && <Segments segments={segments} customers={customers} onAdd={addSegment} onUpdate={updateSegment} />}
@@ -4967,6 +4993,8 @@ function App() {
             {page === 'Storhet AI' && <StorhetAIChat />}
             {page === 'Reports' && <AdvancedReports customers={customers} deals={deals} activities={activities} tickets={tickets} leads={leads} quotes={quotes} invoices={invoices} payments={payments} formatAmount={formatAmount} />}
             {page === 'Email Logs' && <EmailLogs emailLogs={emailLogs} customers={customers} onAdd={addEmailLog} />}
+            {page === 'Attendance' && isSystemAdminOrMD(authorizationProfile?.role) && <AttendancePage ui={crmUi} />}
+            {page === 'Audit Log' && isSystemAdminOrMD(authorizationProfile?.role) && <AuditLogPage ui={crmUi} />}
             {page === 'UserManagement' && isAdminRole(authorizationProfile?.role) && <UserManagement seasonalEnabled={seasonalEnabled} inSeason={inChristmasSeason} seasonalSaving={seasonalSaving} onToggleSeasonal={updateSeasonalEnabled} users={authorizedUsers} loading={usersLoading} error={usersError} onRefresh={fetchAuthorizedUsers} onUpdateUser={updateAuthorizedUser} currentUserId={session?.user?.id} pendingPortalAccounts={pendingPortalAccounts} portalRequestsLoading={portalRequestsLoading} portalRequestsError={portalRequestsError} portalRequestsNotice={portalRequestsNotice} onRefreshPortalRequests={fetchPendingPortalAccounts} onReviewPortalRequest={reviewPortalRequest} portalRequestActionId={portalRequestActionId} onInviteStaff={inviteStaffWorker} onOpenInviteEmail={openCompose} staffInvitations={staffInvitations} onRevokeStaffInvitation={revokeStaffInvitation} staffInvitationActionId={staffInvitationActionId} />}
             {page === 'Settings' && <SettingsPage currency={currency} setCurrency={setCurrency} theme={theme} setTheme={setTheme} />}
           </>}
@@ -6095,21 +6123,144 @@ function PageSkeleton() {
 }
 
 // ── Requisition ──────────────────────────────────────────────────────────────
-// Staff raise requests (leave, procurement, expenses, IT support, assets). Edit these lists to change the form.
+// Workflow: staff submit a request -> an approver (HR, MD or Admin) approves or rejects it with a note
+// (the note is required on rejection) -> the requester is notified. A requester can cancel their own
+// request while it is still Pending. Edit the lists and role constants below to change the form or who can do what.
 const REQUISITION_TYPES = ['Leave Request', 'Procurement Request', 'Expense Request', 'IT Support Request', 'Asset Request'];
 const REQUISITION_DEPARTMENTS = ['Sales', 'Technical Support', 'HR', 'Finance', 'Operations', 'IT', 'Management', 'Administration'];
-const REQUISITION_STATUSES = ['Pending', 'Approved', 'Rejected'];
+const REQUISITION_STATUSES = ['Pending', 'Approved', 'Rejected', 'Cancelled'];
+const REQUISITION_APPROVER_ROLES = ['hr', 'manager', 'admin']; // may approve/reject (never their own request) and see everyone's requests
+const REQUISITION_DELETER_ROLES = ['hr', 'admin']; // may delete any requisition
+const canDecideRequisitions = role => REQUISITION_APPROVER_ROLES.includes(role);
+const canDeleteRequisitions = role => REQUISITION_DELETER_ROLES.includes(role);
+const requisitionStatusOf = request => request?.status || 'Pending';
+const isPendingRequisition = request => requisitionStatusOf(request) === 'Pending';
 const requisitionNumber = request => `REQ-${String(request?.request_number ?? 0).padStart(4, '0')}`;
 const formatRequisitionDate = value => value
   ? new Date(`${value}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
   : '—';
 const requisitionStatusClass = status => `requisition-status ${String(status || 'Pending').toLowerCase()}`;
 
-function Requisition({ requisitions, error, currentUserId, role, employeeName, employeeEmail, deleteRequisitions, onSubmit }) {
-  const canSeeAll = ['manager', 'admin'].includes(role);
-  const [view, setView] = useState('dashboard'); // 'dashboard' | 'all' | 'new'
-  const [scope, setScope] = useState('mine'); // managers and admins can switch to everyone's requests
+// Details of one request, with the approve/reject, cancel and delete actions the current user is allowed to use.
+function RequisitionDetailModal({ request, ownerProfiles = {}, currentUserId, role, onClose, onDecide, onCancel, onDelete }) {
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const status = requisitionStatusOf(request);
+  const pending = status === 'Pending';
+  const isOwn = request.requester_id === currentUserId;
+  const canDecide = pending && !isOwn && canDecideRequisitions(role) && !!onDecide;
+  const canCancel = pending && isOwn && !!onCancel;
+  const canDelete = canDeleteRequisitions(role) && !!onDelete;
+  const decidedBy = ownerProfiles[request.decided_by];
+
+  const run = async (action, fallbackMessage) => {
+    setBusy(true);
+    try {
+      await action();
+      onClose();
+    } catch (e) {
+      alert(e.message || fallbackMessage);
+      setBusy(false);
+    }
+  };
+  const decide = nextStatus => {
+    if (nextStatus === 'Rejected' && !note.trim()) { alert('Please add a short reason when rejecting a request.'); return; }
+    run(() => onDecide(request.id, nextStatus, note), `Unable to ${nextStatus === 'Approved' ? 'approve' : 'reject'} the request.`);
+  };
+
+  return <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
+    <div className="modal" onClick={e => e.stopPropagation()}>
+      <div className="modal-heading">
+        <div><h2>{requisitionNumber(request)}</h2><p>Requisition details</p></div>
+        <button type="button" className="icon-btn" onClick={onClose} disabled={busy} aria-label="Close"><X size={18} /></button>
+      </div>
+      <div className="detail-grid">
+        <div><small>Employee</small><p>{request.employee_name || '—'}</p></div>
+        <div><small>Email</small><p>{request.employee_email || '—'}</p></div>
+        <div><small>Department</small><p>{request.department || '—'}</p></div>
+        <div><small>Request type</small><p>{request.request_type || '—'}</p></div>
+        <div><small>Start date</small><p>{formatRequisitionDate(request.start_date)}</p></div>
+        <div><small>End date</small><p>{formatRequisitionDate(request.end_date)}</p></div>
+        <div><small>Status</small><p><span className={requisitionStatusClass(status)}>{status}</span></p></div>
+        <div><small>Submitted</small><p>{formatDate(request.created_at)}</p></div>
+      </div>
+      <div style={{ marginBottom: 16 }}><small>Description</small><p style={{ whiteSpace: 'pre-wrap', marginTop: 5 }}>{request.description || '—'}</p></div>
+      {(status === 'Approved' || status === 'Rejected') && <div className="requisition-decision">
+        <small>{status}{decidedBy ? ` by ${decidedBy}` : ''}{request.decided_at ? ` on ${formatDate(request.decided_at)}` : ''}</small>
+        <p>{request.decision_note || 'No note was added.'}</p>
+      </div>}
+      {canDecide && <label className="requisition-note">
+        <span>Decision note <small>(required when rejecting)</small></span>
+        <textarea value={note} onChange={e => setNote(e.target.value)} placeholder="Add a note for the requester..." disabled={busy} />
+      </label>}
+      <div className="modal-actions">
+        <button type="button" className="secondary-btn" onClick={onClose} disabled={busy}>Close</button>
+        {canDelete && <button type="button" className="secondary-btn" style={{ color: '#dc2626', borderColor: '#dc2626' }} disabled={busy}
+          onClick={() => { if (window.confirm(`Delete ${requisitionNumber(request)}? This action cannot be undone.`)) run(() => onDelete(request.id), 'Unable to delete the request.'); }}>Delete</button>}
+        {canCancel && <button type="button" className="secondary-btn" disabled={busy}
+          onClick={() => { if (window.confirm(`Cancel ${requisitionNumber(request)}?`)) run(() => onCancel(request.id), 'Unable to cancel the request.'); }}>Cancel request</button>}
+        {canDecide && <>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => decide('Rejected')}>Reject</button>
+          <button type="button" className="primary-btn" disabled={busy} onClick={() => decide('Approved')}>Approve</button>
+        </>}
+      </div>
+    </div>
+  </div>;
+}
+
+// The approval queue. Used by the HR Panel and by the Approvals tab on the Requisition page,
+// so approvers get the same list, filters and decision dialog in both places.
+function RequisitionQueue({ requisitions = [], error = '', ownerProfiles = {}, currentUserId, role, defaultStatus = 'Pending', onDecide, onCancel, onDelete }) {
+  const [statusFilter, setStatusFilter] = useState(defaultStatus);
+  const [selectedId, setSelectedId] = useState(null);
+  const listed = requisitions.filter(request => statusFilter === 'All' || requisitionStatusOf(request) === statusFilter);
+  const pg = usePagination(listed);
+  const pendingCount = requisitions.filter(isPendingRequisition).length;
+  const selected = requisitions.find(request => request.id === selectedId) || null;
+
+  return <div className="panel hr-requisition-panel">
+    <div className="panel-heading">
+      <div><h3>Requisition Approval Queue</h3><p>Review staff requests and approve or reject them here.</p></div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <span className="count-badge">{pendingCount} pending</span>
+        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by status">
+          <option value="All">All statuses</option>
+          {REQUISITION_STATUSES.map(item => <option key={item} value={item}>{item}</option>)}
+        </select>
+      </div>
+    </div>
+    {error && <div className="form-error">{error}</div>}
+    {listed.length === 0
+      ? <div className="empty-state"><p>{statusFilter === 'All' ? 'No requisitions have been submitted.' : `No ${statusFilter.toLowerCase()} requisitions.`}</p></div>
+      : <><div className="table-wrap"><table>
+        <thead><tr><th>Request ID</th><th>Employee</th><th>Department</th><th>Request</th><th>Period</th><th>Description</th><th>Submitted</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>{pg.items.map(request => {
+          const needsReview = isPendingRequisition(request) && request.requester_id !== currentUserId && canDecideRequisitions(role);
+          return <tr key={request.id}>
+            <td><strong>{requisitionNumber(request)}</strong></td>
+            <td>{request.employee_name || 'Staff member'}<div className="deal-customer">{request.employee_email || ''}</div></td>
+            <td>{request.department || '—'}</td>
+            <td>{request.request_type || '—'}</td>
+            <td>{formatRequisitionDate(request.start_date)} – {formatRequisitionDate(request.end_date)}</td>
+            <td title={request.description} style={{ maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{request.description || '—'}</td>
+            <td>{formatDate(request.created_at)}</td>
+            <td><span className={requisitionStatusClass(request.status)}>{requisitionStatusOf(request)}</span></td>
+            <td><button type="button" className={needsReview ? 'primary-btn' : 'secondary-btn'} onClick={() => setSelectedId(request.id)}>{needsReview ? 'Review' : 'View'}</button></td>
+          </tr>;
+        })}</tbody>
+      </table></div><Pagination pg={pg} /></>}
+    {selected && <RequisitionDetailModal key={selected.id} request={selected} ownerProfiles={ownerProfiles} currentUserId={currentUserId} role={role}
+      onClose={() => setSelectedId(null)} onDecide={onDecide} onCancel={onCancel} onDelete={onDelete} />}
+  </div>;
+}
+
+function Requisition({ requisitions, error, currentUserId, role, employeeName, employeeEmail, ownerProfiles = {}, onSubmit, onDecide, onCancel, onDelete }) {
+  const canApprove = canDecideRequisitions(role);
+  const canSeeAll = canApprove; // approvers can switch to everyone's requests
+  const [view, setView] = useState('dashboard'); // 'dashboard' | 'all' | 'new' | 'approvals'
+  const [scope, setScope] = useState('mine');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [selectedId, setSelectedId] = useState(null);
   const [department, setDepartment] = useState('');
   const [requestType, setRequestType] = useState('');
   const [description, setDescription] = useState('');
@@ -6118,14 +6269,16 @@ function Requisition({ requisitions, error, currentUserId, role, employeeName, e
   const [saving, setSaving] = useState(false);
 
   const scoped = requisitions.filter(request => (canSeeAll && scope === 'everyone') || request.requester_id === currentUserId);
-  const countOf = status => scoped.filter(request => request.status === status).length;
+  const countOf = status => scoped.filter(request => requisitionStatusOf(request) === status).length;
   const typeCounts = REQUISITION_TYPES
     .map(type => ({ type, count: scoped.filter(request => request.request_type === type).length }))
     .filter(item => item.count > 0)
     .sort((a, b) => b.count - a.count);
   const maxTypeCount = Math.max(1, ...typeCounts.map(item => item.count));
-  const listed = scoped.filter(request => statusFilter === 'All' || request.status === statusFilter);
+  const listed = scoped.filter(request => statusFilter === 'All' || requisitionStatusOf(request) === statusFilter);
   const listedPg = usePagination(listed);
+  const awaitingMe = canApprove ? requisitions.filter(request => isPendingRequisition(request) && request.requester_id !== currentUserId).length : 0;
+  const selected = requisitions.find(request => request.id === selectedId) || null;
 
   const resetForm = () => { setDepartment(''); setRequestType(''); setDescription(''); setStartDate(''); setEndDate(''); };
   const openAll = (status = 'All') => { setStatusFilter(status); setView('all'); };
@@ -6211,6 +6364,22 @@ function Requisition({ requisitions, error, currentUserId, role, employeeName, e
     </>;
   }
 
+  if (view === 'approvals' && canApprove) {
+    return <>
+      <PageHeading eyebrow="REQUISITION" title="Approvals" description="Review requests from staff and approve or reject them."
+        extraActions={<button type="button" className="secondary-btn" onClick={() => setView('dashboard')}>Back to dashboard</button>} />
+      <RequisitionQueue requisitions={requisitions} error={error} ownerProfiles={ownerProfiles} currentUserId={currentUserId} role={role}
+        onDecide={onDecide} onCancel={onCancel} onDelete={onDelete} />
+    </>;
+  }
+
+  const detailModal = selected && <RequisitionDetailModal key={selected.id} request={selected} ownerProfiles={ownerProfiles} currentUserId={currentUserId} role={role}
+    onClose={() => setSelectedId(null)} onDecide={onDecide} onCancel={onCancel} onDelete={onDelete} />;
+
+  const approvalsButton = canApprove && <button type="button" className="secondary-btn" onClick={() => setView('approvals')}>
+    Approvals{awaitingMe > 0 ? ` (${awaitingMe})` : ''}
+  </button>;
+
   const scopeToggle = canSeeAll && <div className="requisition-scope" role="group" aria-label="Whose requests to show">
     <button type="button" className={scope === 'mine' ? 'active' : ''} onClick={() => setScope('mine')}>My requests</button>
     <button type="button" className={scope === 'everyone' ? 'active' : ''} onClick={() => setScope('everyone')}>Everyone</button>
@@ -6218,7 +6387,7 @@ function Requisition({ requisitions, error, currentUserId, role, employeeName, e
 
   if (view === 'all') {
     return <>
-      <PageHeading eyebrow="REQUISITION" title="All Requests" description={scope === 'everyone' && canSeeAll ? 'Every request submitted in the company.' : 'Every request you have submitted.'} action="New Request" onAction={() => setView('new')} />
+      <PageHeading eyebrow="REQUISITION" title="All Requests" description={scope === 'everyone' && canSeeAll ? 'Every request submitted in the company.' : 'Every request you have submitted.'} action="New Request" onAction={() => setView('new')} extraActions={approvalsButton} />
       {error && <div className="form-error">{error}</div>}
       {scopeToggle}
       <div className="panel">
@@ -6233,7 +6402,7 @@ function Requisition({ requisitions, error, currentUserId, role, employeeName, e
           </div>
         </div>
         {listed.length === 0 ? <div className="empty-state"><p>No requests found.</p></div> : <><div className="table-wrap"><table>
-          <thead><tr><th>Request ID</th><th>Employee</th><th>Department</th><th>Type</th><th>Dates</th><th>Description</th><th>Submitted</th><th>Status</th></tr></thead>
+          <thead><tr><th>Request ID</th><th>Employee</th><th>Department</th><th>Type</th><th>Dates</th><th>Description</th><th>Submitted</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>{listedPg.items.map(request => <tr key={request.id}>
             <td><strong>{requisitionNumber(request)}</strong></td>
             <td>{request.employee_name}<div className="deal-customer">{request.employee_email}</div></td>
@@ -6242,16 +6411,22 @@ function Requisition({ requisitions, error, currentUserId, role, employeeName, e
             <td>{formatRequisitionDate(request.start_date)} – {formatRequisitionDate(request.end_date)}</td>
             <td title={request.description} style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{request.description}</td>
             <td>{formatDate(request.created_at)}</td>
-            <td><span className={requisitionStatusClass(request.status)}>{request.status}</span></td>
+            <td><span className={requisitionStatusClass(request.status)}>{requisitionStatusOf(request)}</span></td>
+            <td><button type="button" className="secondary-btn" onClick={() => setSelectedId(request.id)}>View</button></td>
           </tr>)}</tbody>
         </table></div><Pagination pg={listedPg} /></>}
       </div>
+      {detailModal}
     </>;
   }
 
   return <>
-    <PageHeading eyebrow="REQUISITION" title="Requisition Dashboard" description="Track your requests and their approval status." action="New Request" onAction={() => setView('new')} />
+    <PageHeading eyebrow="REQUISITION" title="Requisition Dashboard" description="Track your requests and their approval status." action="New Request" onAction={() => setView('new')} extraActions={approvalsButton} />
     {error && <div className="form-error">{error}</div>}
+    {awaitingMe > 0 && <div className="requisition-notice">
+      <span><strong>{awaitingMe}</strong> request{awaitingMe === 1 ? ' is' : 's are'} waiting for your decision.</span>
+      <button type="button" className="primary-btn" onClick={() => setView('approvals')}>Review now</button>
+    </div>}
     {scopeToggle}
     <div className="stats-grid">
       <StatCard label="Total Requests" value={scoped.length} hint="All requests" tone="purple" icon="▣" onClick={() => openAll('All')} />
@@ -6276,9 +6451,8 @@ function Requisition({ requisitions, error, currentUserId, role, employeeName, e
             <td><strong>{requisitionNumber(request)}</strong></td>
             <td>{request.employee_name}</td>
             <td>{request.request_type}</td>
-            <td><span className={requisitionStatusClass(request.status)}>{request.status}</span></td>
-            <td><button className="icon-btn" title="Delete request" onClick={() => deleteRequisitions(request.id)}><X size={16} /></button></td>
-
+            <td><span className={requisitionStatusClass(request.status)}>{requisitionStatusOf(request)}</span></td>
+            <td><button type="button" className="secondary-btn" onClick={() => setSelectedId(request.id)}>View</button></td>
           </tr>)}
           </tbody>
         </table></div>}
@@ -6291,10 +6465,11 @@ function Requisition({ requisitions, error, currentUserId, role, employeeName, e
         </div>)}
       </div>
     </div>
+    {detailModal}
   </>;
 }
 
-function PageHeading({ eyebrow, title, description, action, onAction, refresh = true }) {
+function PageHeading({ eyebrow, title, description, action, onAction, refresh = true, extraActions = null }) {
   const refreshCtx = useContext(RefreshContext);
 
   return <div className="page-heading">
@@ -6304,6 +6479,7 @@ function PageHeading({ eyebrow, title, description, action, onAction, refresh = 
       <p>{description}</p>
     </div>
     <div className="page-heading-actions">
+      {extraActions}
       {refresh && refreshCtx && (
         <button type="button" className="secondary-btn refresh-btn" onClick={() => refreshCtx.refreshAll()} disabled={refreshCtx.refreshing} title="Reload the latest data">
           <RefreshCw size={15} className={refreshCtx.refreshing ? 'spin' : ''} />
@@ -6681,7 +6857,7 @@ function Dashboard({ revenue, customers, leads = [], deals, activities, tickets,
   const areaPath = `${linePath} L600 220 L0 220 Z`;
 
   return <>
-    <PageHeading eyebrow="OVERVIEW" title="Dashboard" description="Here's what's happening with your business today." />
+    <PageHeading eyebrow="OVERVIEW" title="Dashboard" description="Here's what's happening with your business today." extraActions={<ClockInButton captureCurrentLocation={captureCurrentLocation} />} />
     <div className="stats-grid">
       <StatCard label="Revenue (won deals)" value={formatAmount(revenue)} change={trend(thisMonthRevenue, lastMonthRevenue)} tone="purple" icon="↗" onClick={() => setPage(role === 'head_of_sales' ? 'HOS Panel' : role === 'manager' ? 'MD Panel' : 'Reports')} />
       <StatCard label="Customers" value={customers.length} change={trend(newCustomers, lastNewCustomers)} tone="blue" icon="♙" onClick={() => setPage('Customers')} />
@@ -13005,8 +13181,8 @@ function HOSPanel({
     )}
   </>;
 }
-function HRPanel({ activities = [], authorizedUsers = [], ownerProfiles = {}, customers = [], leads = [], requisitions = [], requisitionError = '', onUpdateRequisitionStatus, onDeleteRequisition }) {
-  const [viewRequisition, setViewRequisition] = useState(null);
+function HRPanel({ activities = [], authorizedUsers = [], ownerProfiles = {}, customers = [], leads = [], requisitions = [], requisitionError = '', currentUserId, onDecideRequisition, onCancelRequisition, onDeleteRequisition }) {
+  const pendingRequisitions = requisitions.filter(isPendingRequisition).length;
   const activeEmployees = authorizedUsers.filter(user => user.is_active !== false).length;
   const openWork = activities.filter(activity => isOpenActivity(activity) && !isOverdue(activity));
   const overdueWork = activities.filter(activity => isOverdue(activity));
@@ -13031,6 +13207,7 @@ function HRPanel({ activities = [], authorizedUsers = [], ownerProfiles = {}, cu
       <StatCard label="Pending work" value={openWork.length} hint="Open activities" tone="orange" icon="!" onClick={() => document.getElementById('hr-work-operations')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
       <StatCard label="Overdue work" value={overdueWork.length} hint="Past their due date" tone="red" icon="!" onClick={() => document.getElementById('hr-work-operations')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
       <StatCard label="Completed work" value={completedWork.length} hint="Completed activities" tone="blue" icon="✓" onClick={() => document.getElementById('hr-work-operations')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
+      <StatCard label="Pending requests" value={pendingRequisitions} hint="Awaiting approval" tone="blue" icon="◷" onClick={() => document.getElementById('hr-requisition-approvals')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
       <StatCard label="Birthdays today" value={birthdayContactsToday.length} hint="Customer & lead birthdays" tone="purple" icon="🎂" onClick={() => document.getElementById('hr-birthdays')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
     </div>
 
@@ -13060,64 +13237,10 @@ function HRPanel({ activities = [], authorizedUsers = [], ownerProfiles = {}, cu
       )}
     </div>
 
-    <div className="panel hr-requisition-panel" id="hr-requisition-approvals">
-      <div className="panel-heading">
-        <div><h3>Requisition Approval Queue</h3><p>Review staff requests and approve or reject them here.</p></div>
-        <span className="count-badge">{requisitions.filter(request => (request.status || 'Pending') === 'Pending').length} pending</span>
-      </div>
-      {requisitionError && <div className="form-error">{requisitionError}</div>}
-      <div className="table-wrap">
-        <table className="hr-work-table">
-          <thead><tr><th>Request ID</th><th>Employee</th><th>Department</th><th>Request</th><th>Period</th><th>Description</th><th>Status</th><th>Actions</th></tr>
-          </thead>
-
-          <tbody>
-            {requisitions.length === 0 ? <tr><td colSpan="8"><div className="empty-state"><p>No requisitions have been submitted.</p></div></td></tr> : [...requisitions].map(request => (
-              <tr key={request.id}>
-                <td><strong>{requisitionNumber(request)}</strong></td>
-                <td><strong>{request.employee_name || 'Staff member'}</strong><small>{request.employee_email || ''}</small></td>
-                <td>{request.department || '—'}</td>
-                <td>{request.request_type || '—'}</td>
-                <td>{formatRequisitionDate(request.start_date)} – {formatRequisitionDate(request.end_date)}</td>
-                <td style={{ maxWidth: 240, whiteSpace: 'normal' }}>{request.description || '—'}</td>
-                <td><span className={requisitionStatusClass(request.status)}>{request.status || 'Pending'}</span></td>
-                <td>
-                  <div className="toolbar-actions" style={{ flexWrap: 'wrap' }}>
-                    <button type="button" className="secondary-btn" onClick={() => setViewRequisition(request)}>View</button>
-                    {(request.status || 'Pending') === 'Pending' && <>
-                      <button type="button" className="primary-btn" onClick={async () => { try { await onUpdateRequisitionStatus(request.id, 'Approved'); } catch (e) { alert(e.message || 'Unable to approve requisition.'); } }}>Approve</button>
-                      <button type="button" className="secondary-btn" onClick={async () => { if (!window.confirm(`Reject ${requisitionNumber(request)}?`)) return; try { await onUpdateRequisitionStatus(request.id, 'Rejected'); } catch (e) { alert(e.message || 'Unable to reject requisition.'); } }}>Reject</button>
-                    </>}
-                    <button type="button" className="secondary-btn" style={{ color: '#dc2626', borderColor: '#dc2626' }} onClick={async () => { if (!window.confirm(`Delete ${requisitionNumber(request)}? This action cannot be undone.`)) return; try { await onDeleteRequisition(request.id); } catch (e) { alert(e.message || 'Unable to delete requisition.'); } }}>Delete</button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+    <div id="hr-requisition-approvals">
+      <RequisitionQueue requisitions={requisitions} error={requisitionError} ownerProfiles={ownerProfiles} currentUserId={currentUserId} role="hr"
+        onDecide={onDecideRequisition} onCancel={onCancelRequisition} onDelete={onDeleteRequisition} />
     </div>
-
-    {viewRequisition && <div className="modal-backdrop" onClick={() => setViewRequisition(null)}>
-      <div className="modal" onClick={e => e.stopPropagation()}>
-        <div className="modal-heading">
-          <div><h2>{requisitionNumber(viewRequisition)}</h2><p>Requisition details</p></div>
-          <button type="button" className="icon-btn" onClick={() => setViewRequisition(null)} aria-label="Close"><X size={18} /></button>
-        </div>
-        <div className="detail-grid">
-          <div><small>Employee</small><p>{viewRequisition.employee_name || '—'}</p></div>
-          <div><small>Email</small><p>{viewRequisition.employee_email || '—'}</p></div>
-          <div><small>Department</small><p>{viewRequisition.department || '—'}</p></div>
-          <div><small>Request type</small><p>{viewRequisition.request_type || '—'}</p></div>
-          <div><small>Start date</small><p>{formatRequisitionDate(viewRequisition.start_date)}</p></div>
-          <div><small>End date</small><p>{formatRequisitionDate(viewRequisition.end_date)}</p></div>
-          <div><small>Status</small><p>{viewRequisition.status || 'Pending'}</p></div>
-          <div><small>Submitted</small><p>{formatDate(viewRequisition.created_at)}</p></div>
-        </div>
-        <div style={{ marginBottom: 16 }}><small>Description</small><p style={{ whiteSpace: 'pre-wrap', marginTop: 5 }}>{viewRequisition.description || '—'}</p></div>
-        <div className="modal-actions"><button type="button" className="secondary-btn" onClick={() => setViewRequisition(null)}>Close</button></div>
-      </div>
-    </div>}
 
     <div className="panel hr-work-operations" id="hr-work-operations">
       <div className="panel-heading">
@@ -13756,4 +13879,6 @@ function StaffInvitationsPanel({ invitations = [], onRevoke, actionId, onInvite 
     </div>
   );
 }
+const crmUi = { PageHeading, StatCard, Pagination, usePagination, downloadCSV };
+
 export default App;
