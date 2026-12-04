@@ -256,22 +256,19 @@ function describeVisitCheck(type, visit) {
 
 // Waits for a good GPS fix instead of trusting the first (often coarse) one.
 // Listens up to maxWaitMs, stops early once accuracy <= targetAccuracy metres,
-// otherwise resolves with the most accurate fix seen. Resolves a plain
-// { latitude, longitude, accuracy } object.
+// otherwise resolves with the most accurate fix seen. Fails only if NO fix arrives at all.
+// In the Android/iOS app it uses the native Capacitor Geolocation plugin (reliable with the phone's
+// GPS); in a browser it uses navigator.geolocation.
 function captureLocationOnce(onSuccess, onFailure, { targetAccuracy = 50, maxWaitMs = 20000 } = {}) {
-  if (!navigator.geolocation) {
-    onFailure?.(new Error('Location is not supported by this browser.'));
-    return;
-  }
   let best = null;
   let done = false;
-  let watchId = null;
   let timer = null;
+  let stopWatch = () => {};
 
   const stop = () => {
     done = true;
-    if (watchId != null) navigator.geolocation.clearWatch(watchId);
     clearTimeout(timer);
+    try { stopWatch(); } catch { /* ignore */ }
   };
   const finish = () => {
     if (done) return;
@@ -279,25 +276,48 @@ function captureLocationOnce(onSuccess, onFailure, { targetAccuracy = 50, maxWai
     if (best) onSuccess?.(best);
     else onFailure?.(new Error('Unable to get your current location.'));
   };
+  const onFix = c => {
+    if (done || !c) return;
+    if (!best || c.accuracy < best.accuracy) best = { latitude: c.latitude, longitude: c.longitude, accuracy: c.accuracy };
+    if (c.accuracy <= targetAccuracy) finish();
+  };
+  const onDenied = () => {
+    if (done) return;
+    stop();
+    onFailure?.(new Error('Location permission was denied.'));
+  };
 
-  watchId = navigator.geolocation.watchPosition(
-    position => {
-      const c = position.coords;
-      if (!best || c.accuracy < best.accuracy) {
-        best = { latitude: c.latitude, longitude: c.longitude, accuracy: c.accuracy };
+  if (IS_NATIVE) {
+    let watchId = null;
+    stopWatch = () => { if (watchId != null) Geolocation.clearWatch({ id: watchId }); };
+    Geolocation.watchPosition(
+      { enableHighAccuracy: true, timeout: maxWaitMs, maximumAge: 0 },
+      (position, error) => {
+        if (error) {
+          // Only a permission problem is final; timeouts / "no fix yet" keep waiting until the timer ends.
+          if (/denied|permission/i.test(String(error?.message || error))) onDenied();
+          return;
+        }
+        onFix(position?.coords);
       }
-      if (c.accuracy <= targetAccuracy) finish();
-    },
-    error => {
-      if (done) return;
-      if (error.code === 1) {
-        stop();
-        onFailure?.(new Error('Location permission was denied.'));
-      }
-      // Other errors (timeout, position unavailable): keep waiting until the timer ends.
-    },
-    { enableHighAccuracy: true, timeout: maxWaitMs, maximumAge: 0 }
-  );
+    ).then(id => {
+      watchId = id;
+      if (done) Geolocation.clearWatch({ id }); // finished before the watch was registered
+    }).catch(error => {
+      if (/denied|permission/i.test(String(error?.message || error))) onDenied();
+    });
+  } else {
+    if (!navigator.geolocation) {
+      onFailure?.(new Error('Location is not supported by this browser.'));
+      return;
+    }
+    const id = navigator.geolocation.watchPosition(
+      position => onFix(position.coords),
+      error => { if (error.code === 1) onDenied(); },
+      { enableHighAccuracy: true, timeout: maxWaitMs, maximumAge: 0 }
+    );
+    stopWatch = () => navigator.geolocation.clearWatch(id);
+  }
   timer = setTimeout(finish, maxWaitMs);
 }
 
@@ -335,20 +355,46 @@ async function openPhoneLocationSettings(problem) {
   }
 }
 
-// Same as captureLocationOnce, but in the Android app it first makes sure location is allowed and switched on,
-// and offers to open the right phone settings screen if it is not.
+// Resolves when the person comes back to the app (e.g. from the phone's Settings), or after timeoutMs.
+function waitForAppResume(timeoutMs = 120000) {
+  return new Promise(resolve => {
+    let handle = null;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      handle?.remove?.();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    CapApp.addListener('resume', finish).then(h => { handle = h; if (settled) h.remove(); }).catch(finish);
+  });
+}
+
+// Same as captureLocationOnce, but in the Android app it first makes sure location is allowed and switched on.
+// If not, it offers to open the right phone settings screen, WAITS for the person to come back, re-checks,
+// and carries straight on to capture the location. It only fails if location is still off after that.
 function captureCurrentLocation(onSuccess, onFailure, options) {
   (async () => {
-    const problem = await checkNativeLocationReady();
+    let problem = await checkNativeLocationReady();
     if (problem) {
       const message = problem === 'permission'
         ? 'Location access is blocked for Storhet CRM. Allow "Location" in the app settings, then try again.'
         : 'Location (GPS) is turned off on this phone. Turn it on, then try again.';
-      const error = new Error(message);
-      error.handled = window.confirm(`${message}\n\nOpen settings now?`);
-      if (error.handled) await openPhoneLocationSettings(problem);
-      onFailure?.(error);
-      return;
+      const openIt = window.confirm(`${message}\n\nOpen settings now?`);
+      if (!openIt) {
+        onFailure?.(new Error(message));
+        return;
+      }
+      await openPhoneLocationSettings(problem);
+      await waitForAppResume();
+      await new Promise(r => setTimeout(r, 800)); // let Android finish switching the location provider on
+      problem = await checkNativeLocationReady();
+      if (problem) {
+        onFailure?.(new Error(message));
+        return;
+      }
     }
     captureLocationOnce(onSuccess, onFailure, options);
   })();

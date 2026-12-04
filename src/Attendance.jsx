@@ -8,6 +8,11 @@ import './attendance.css';
 // (clock_in function), so changing a phone's clock cannot change the result.
 const TZ = 'Africa/Lagos';
 
+// In the phone app, clock-in is refused until a location has been captured.
+// Set to false to go back to "clock in anyway and flag it for review".
+const REQUIRE_LOCATION = Capacitor.isNativePlatform();
+const LOCATION_WAIT_MS = 30000; // how long to wait for a GPS fix before giving up
+
 const ROLE_LABELS = {
   manager: 'Manager (MD)',
   admin: 'Admin',
@@ -67,7 +72,7 @@ async function reverseGeocode(latitude, longitude) {
 function getLocation(captureCurrentLocation) {
   return new Promise(resolve => {
     if (typeof captureCurrentLocation !== 'function') {
-      resolve({ ok: false, reason: 'unavailable', handled: false });
+      resolve({ ok: false, reason: 'unavailable', message: '' });
       return;
     }
     captureCurrentLocation(
@@ -75,8 +80,9 @@ function getLocation(captureCurrentLocation) {
       error => resolve({
         ok: false,
         reason: /denied|blocked/i.test(String(error?.message || '')) ? 'denied' : 'unavailable',
-        handled: Boolean(error?.handled) // the person was sent to phone settings to fix it
-      })
+        message: String(error?.message || '')
+      }),
+      { targetAccuracy: 50, maxWaitMs: LOCATION_WAIT_MS }
     );
   });
 }
@@ -87,6 +93,7 @@ function getLocation(captureCurrentLocation) {
 export function ClockInButton({ captureCurrentLocation }) {
   const [state, setState] = useState('loading'); // 'loading' | 'out' | 'in'
   const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState('locating'); // 'locating' | 'saving' (only used while busy)
   const [note, setNote] = useState(null); // { tone, text }
   const noteTimer = useRef(null);
 
@@ -122,17 +129,21 @@ export function ClockInButton({ captureCurrentLocation }) {
   async function clockIn() {
     if (busy || state !== 'out') return;
     setBusy(true);
+    setStage('locating');
     setNote(null);
     const pressedAt = new Date().toISOString();
     try {
       const location = await getLocation(captureCurrentLocation);
 
-      // They were sent to phone settings to turn location on: let them come back and press again.
-      if (!location.ok && location.handled) {
-        showNote('warning', 'Turn on location, then press Clock in again.');
+      // On the phone app nobody is clocked in until a real location has been found.
+      if (!location.ok && REQUIRE_LOCATION) {
+        showNote('error', location.reason === 'denied'
+          ? 'You are not clocked in yet. Location is blocked, so allow Location for Storhet CRM and press Clock in again.'
+          : 'You are not clocked in yet. We could not find your location. Make sure Location is on, move near a window or outdoors, and press Clock in again.');
         return;
       }
 
+      setStage('saving');
       const address = location.ok ? await reverseGeocode(location.coords.latitude, location.coords.longitude) : '';
       const { data, error } = await supabase.rpc('clock_in', {
         p_latitude: location.ok ? location.coords.latitude : null,
@@ -171,7 +182,7 @@ export function ClockInButton({ captureCurrentLocation }) {
           aria-busy={busy}
           title="Record that you are at work today"
         >
-          <Clock size={15} />{busy ? 'Clocking in…' : 'Clock in'}
+          <Clock size={15} />{busy ? (stage === 'locating' ? 'Finding your location…' : 'Clocking in…') : 'Clock in'}
         </button>
       )}
       {note && <div className={`clockin-note ${note.tone}`} role="status">{note.text}</div>}
